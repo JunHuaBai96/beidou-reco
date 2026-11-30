@@ -1,6 +1,6 @@
 /* 北斗短剧素材推荐助手 · 前端逻辑（无框架） */
 const $ = (s) => document.querySelector(s);
-const state = { ctxReady: false, recoRows: [], assignRows: [], poll: null, exited: false };
+const state = { ctxReady: false, recoRows: [], assignRows: [], scoutRows: [], scoutMeta: null, poll: null, exited: false };
 
 const api = {
   async get(p, timeoutMs) { return req("GET", p, null, timeoutMs); },
@@ -199,6 +199,14 @@ function toMarkdown(rows, mode) {
       rows.map(r => "| " + [r.group, r.name, r.pub, r.type, (r.tags || []).join("、"), r.theater, r.promoter, r.reason, r.priority]
         .map(x => String(x ?? "").replace(/\|/g, "/")).join(" | ") + " |").join("\n");
   }
+  if (mode === "scout") {
+    const head = ["排序", "剧", "平台", "BL?", "集数", "锁点", "分成%", "推广", "分", "等级", "核心钩子", "出单", "依据"];
+    return "| " + head.join(" | ") + " |\n|" + head.map(() => "---").join("|") + "|\n" +
+      rows.map(r => "| " + [r.rank, r.name, r.theater, r.bl ? "是" : "—", r.ep || "—", r.lock || "—",
+        r.share || "—", r.promoter || "—", r.score, r.grade, r.hook,
+        r.orders ? r.orders + " 单 ¥" + r.order_amount : "—", (r.notes || []).join("；")]
+        .map(x => String(x ?? "").replace(/\|/g, "/")).join(" | ") + " |").join("\n");
+  }
   const head = ["剧目", "上线", "类型", "题材", "剧场", "推广", "推荐理由", "优先级"];
   return "| " + head.join(" | ") + " |\n|" + head.map(() => "---").join("|") + "|\n" +
     rows.map(r => "| " + [r.name, r.pub, r.type, (r.tags || []).join("、"), r.theater, r.promoter,
@@ -206,20 +214,30 @@ function toMarkdown(rows, mode) {
 }
 
 async function exportCsv(mode) {
-  const rows = mode === "reco" ? state.recoRows : state.assignRows;
-  const cols = mode === "reco"
-    ? ["group", "name", "pub", "type", "tags", "theater", "promoter", "reason", "priority"]
-    : ["name", "group", "pub", "type", "tags", "theater", "promoter", "reason", "priority"];
-  const res = await api.post("/api/export", { rows, cols });
+  const rows = mode === "reco" ? state.recoRows : mode === "scout" ? state.scoutRows : state.assignRows;
+  let cols, headers, fname;
+  if (mode === "scout") {
+    cols = ["rank", "name", "theater", "bl", "ep", "lock", "share", "promoter", "score", "grade", "hook", "orders", "order_amount", "notes"];
+    headers = ["排序", "剧", "平台", "BL?", "集数", "锁点", "分成%", "推广", "预评分", "等级", "核心钩子", "出单数", "出单额", "依据"];
+    fname = "找剧清单_";
+  } else if (mode === "reco") {
+    cols = ["group", "name", "pub", "type", "tags", "theater", "promoter", "reason", "priority"];
+    fname = "按组推荐_";
+  } else {
+    cols = ["name", "group", "pub", "type", "tags", "theater", "promoter", "reason", "priority"];
+    fname = "剧名定组_";
+  }
+  const res = await api.post("/api/export", { rows, cols, headers });
   const blob = new Blob(["\ufeff" + res.csv], { type: "text/csv;charset=utf-8" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = (mode === "reco" ? "按组推荐_" : "剧名定组_") + new Date().toISOString().slice(0, 10) + ".csv";
+  a.download = fname + new Date().toISOString().slice(0, 10) + ".csv";
   a.click();
 }
 
 async function copyTable(mode) {
-  const txt = toMarkdown(mode === "reco" ? state.recoRows : state.assignRows, mode);
+  const rows = mode === "reco" ? state.recoRows : mode === "scout" ? state.scoutRows : state.assignRows;
+  const txt = toMarkdown(rows, mode);
   try { await navigator.clipboard.writeText(txt); flash("已复制到剪贴板"); }
   catch (e) { flash("复制失败，请用导出 CSV"); }
 }
@@ -228,6 +246,109 @@ function flash(msg) {
   const old = el.textContent;
   el.textContent = msg;
   setTimeout(() => { el.textContent = old; }, 1800);
+}
+
+/* ---------- 找剧（爆款筛选） ---------- */
+const GRADE_CLS = { "S": "gs", "A": "ga", "B+": "gb", "放弃": "gx" };
+
+function renderScout(data) {
+  const rows = data.rows || [];
+  state.scoutRows = rows;
+  state.scoutMeta = data.meta || null;
+  const m = data.meta || {};
+  const c = m.counts || {};
+  $("#scoutInfo").textContent = rows.length
+    ? `共 ${rows.length} 部：S ${c.S || 0} · A ${c.A || 0} · B+ ${c["B+"] || 0} · 放弃 ${c["放弃"] || 0}` +
+      (m.manual_applied ? `（人工回填 ${m.manual_applied} 部）` : "")
+    : "";
+  const theaters = Object.entries(m.theaters || {}).map(([k, v]) => `${esc(k)} ${v}`).join(" · ");
+  $("#scoutMeta").innerHTML =
+    `数据源剧场：${theaters || "—"}；跨剧场去重 ${m.dup_merged || 0} 部；非英文剔除 ${m.dropped_lang || 0} 部；` +
+    `硬排除（ReelShort）${(m.excluded || []).length} 部` +
+    ((m.errors || []).length ? `<br/><span style="color:var(--warn)">注意：${esc(m.errors.join("；"))}</span>` : "") +
+    ((m.excluded || []).length ? `<br/><span class="muted">硬排除：${esc((m.excluded || []).slice(0, 6).map(e => e.name).join("、"))}${(m.excluded || []).length > 6 ? " 等" + m.excluded.length + " 部" : ""}</span>` : "");
+
+  const t = $("#tblScout");
+  if (!rows.length) {
+    t.innerHTML = `<tbody><tr><td class="empty">暂无结果，请先拉取数据再生成</td></tr></tbody>`;
+    return;
+  }
+  t.innerHTML = `<thead><tr>
+      <th>#</th><th>剧</th><th>平台</th><th>BL?</th><th>集数</th><th>锁点</th>
+      <th>分成%</th><th>推广</th><th>分</th><th>等级</th><th>核心钩子</th><th>出单</th><th>素材</th><th>依据</th>
+    </tr></thead><tbody>` + rows.map(r => `<tr>
+      <td>${esc(r.rank)}</td>
+      <td class="name">${esc(r.name)}${(r.also_on || []).length ? `<div class="muted">另在 ${esc(r.also_on.join("、"))}</div>` : ""}${r.pub ? `<div class="muted">上线 ${esc(r.pub)}</div>` : ""}</td>
+      <td>${esc(r.theater)}${r.rpc != null ? `<div class="muted">$${esc(r.rpc)}</div>` : ""}</td>
+      <td>${r.bl ? `<span class="gtag">BL${r.app === "yourchannel_drama" ? "⚠YC" : ""}</span>` : "—"}</td>
+      <td>${esc(r.ep ?? "—")}</td><td>${esc(r.lock ?? "—")}</td><td>${esc(r.share ?? "—")}</td>
+      <td>${esc(r.promoter ?? "—")}</td>
+      <td>${esc(r.score)}${r.manual ? `<div class="muted">人工</div>` : ""}</td>
+      <td><span class="grade ${GRADE_CLS[r.grade] || "gx"}" title="${esc(r.grade_why || "")}">${esc(r.grade)}</span></td>
+      <td>${esc(r.hook || "—")}</td>
+      <td>${r.orders ? `${r.orders} 单<br/><span class="muted">¥${esc(r.order_amount)}</span>` : "—"}</td>
+      <td>${(r.stock || []).length ? esc(r.stock.map(x => x.group.split("|").pop() + " " + x.eps + "集").join("、")) : "无"}</td>
+      <td class="reason">${esc((r.notes || []).join("；"))}${r.grade_why ? `<div class="muted">${esc(r.grade_why)}</div>` : ""}</td>
+    </tr>`).join("") + `</tbody>`;
+}
+
+async function runScout() {
+  const btn = $("#btnScout");
+  if (dead()) return;
+  if (btn.disabled) return;
+  if (!state.ctxReady) {
+    if (state.poll) { flash("正在拉取数据，完成后即可生成找剧清单"); return; }
+    if (confirm("还没拉取数据，是否现在拉取？")) $("#btnRefresh").click();
+    return;
+  }
+  btn.disabled = true; btn.textContent = "筛选中…";
+  try {
+    let r;
+    try {
+      r = await api.post("/api/scout", { only_english: $("#onlyEnglish").checked }, 60000);
+    } catch (e) { r = { ok: false, error: e.message || String(e) }; }
+    if (r.ok) {
+      try { renderScout(r); }
+      catch (e) { alert("找剧结果渲染失败：" + (e.message || e)); }
+    } else alert(r.error || "生成失败");
+  } finally {
+    btn.disabled = false; btn.textContent = "生成找剧清单";
+  }
+}
+
+async function applyManualScores() {
+  const btn = $("#btnScoutApply");
+  if (dead()) return;
+  if (btn.disabled) return;
+  const text = $("#manualScores").value;
+  if (!text.trim()) return alert("请先按格式填写评分行");
+  btn.disabled = true; btn.textContent = "回填中…";
+  try {
+    let r;
+    try {
+      r = await api.post("/api/scout-grade", { text }, 30000);
+    } catch (e) { r = { ok: false, error: e.message || String(e) }; }
+    const info = $("#scoutApplyInfo");
+    if (r.ok) {
+      renderScout(r);
+      info.textContent = `已回填 ${r.applied} 部` +
+        (r.bad_lines && r.bad_lines.length ? `；${r.bad_lines.length} 行格式非法未应用：${r.bad_lines.slice(0, 3).join(" / ")}` : "");
+    } else {
+      info.textContent = "";
+      alert(r.error || "回填失败");
+    }
+  } finally {
+    btn.disabled = false; btn.textContent = "应用人工评分";
+  }
+}
+
+async function copyScoutReport() {
+  try {
+    const r = await api.post("/api/scout-report", {});
+    if (!r.ok) return alert(r.error || "生成报告失败");
+    await navigator.clipboard.writeText(r.md);
+    flash("找剧报告已复制到剪贴板（六节结构）");
+  } catch (e) { alert("复制报告失败：" + (e.message || e)); }
 }
 
 /* ---------- 设置 ---------- */
@@ -443,10 +564,15 @@ document.addEventListener("DOMContentLoaded", async () => {
   $("#btnExport2").onclick = () => exportCsv("assign");
   $("#btnCopy1").onclick = () => copyTable("reco");
   $("#btnCopy2").onclick = () => copyTable("assign");
+  $("#btnScout").onclick = runScout;
+  $("#btnScoutApply").onclick = applyManualScores;
+  $("#btnExport3").onclick = () => exportCsv("scout");
+  $("#btnCopy3").onclick = () => copyTable("scout");
+  $("#btnCopyReport").onclick = copyScoutReport;
   document.querySelectorAll(".tab").forEach(b => b.onclick = () => {
     document.querySelectorAll(".tab").forEach(x => x.classList.toggle("active", x === b));
-    $("#tab-reco").classList.toggle("hidden", b.dataset.tab !== "reco");
-    $("#tab-assign").classList.toggle("hidden", b.dataset.tab !== "assign");
+    ["reco", "assign", "scout"].forEach(t =>
+      $("#tab-" + t).classList.toggle("hidden", b.dataset.tab !== t));
   });
 
   await refreshStatus();
