@@ -24,11 +24,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from core import genre as G
 from core import reco
+from core import scout as SC
 from core.mcp import DEFAULT_URL, Mcp, McpError
 from core.sources import Feishu
 
 APP_NAME = "北斗短剧素材推荐助手"
-VERSION = "1.2.2"
+VERSION = "1.3.0"
 DEFAULT_PORT = 18765
 
 APP_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "BeidouReco")
@@ -85,6 +86,7 @@ class State:
         self.lock = threading.Lock()
         self.job = {"state": "idle", "log": [], "error": "", "started": 0}
         self.feishu_check = None      # 最近一次接入检测结果（内存）
+        self.scout_last = None        # 最近一次找剧清单（内存，供人工评分回填）
 
     def mcp(self, force_key: str = "") -> Mcp:
         key = force_key or self.cfg.get("api_key") or ""
@@ -230,6 +232,12 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(self._assign(self._body()))
             elif p == "/api/export":
                 self._json(self._export(self._body()))
+            elif p == "/api/scout":
+                self._json(self._scout(self._body()))
+            elif p == "/api/scout-grade":
+                self._json(self._scout_grade(self._body()))
+            elif p == "/api/scout-report":
+                self._json(self._scout_report())
             elif p == "/api/shutdown":
                 self._json({"ok": True, "msg": "程序正在退出"})
                 shutdown_and_exit()
@@ -363,14 +371,43 @@ class Handler(BaseHTTPRequestHandler):
             S.ctx["_mcp"] = S.mcp()
         return {"ok": True, **reco.assign(S.ctx, names[:30])}
 
+    def _scout(self, body: dict) -> dict:
+        """找剧：从已拉取数据里筛爆款潜质剧（viral-drama-scout 口径）。"""
+        if not S.ctx and not S.load_cache(24 * 3600):
+            return {"ok": False, "error": "请先拉取数据"}
+        if not (S.ctx.get("plaza") or {}):
+            return {"ok": False, "error": "剧目广场数据为空，请先重新拉取数据"}
+        only_en = body.get("only_english", True)
+        res = SC.scout(S.ctx, only_english=bool(only_en))
+        S.scout_last = res
+        return {"ok": True, **res}
+
+    def _scout_grade(self, body: dict) -> dict:
+        """人工六判据回填：每行「剧名 0-2 ×6」，重新分级排序。"""
+        if not S.scout_last:
+            return {"ok": False, "error": "请先生成找剧清单，再回填人工评分"}
+        scores, bad = SC.parse_manual_scores(body.get("text") or "")
+        if not scores:
+            return {"ok": False, "error": "没有解析到有效评分行。格式：每行「剧名 分 分 分 分 分 分」（6 个 0-2 整数）"
+                    + ("；非法行：%s" % "、".join(x[:30] for x in bad[:3]) if bad else "")}
+        n = SC.apply_manual(S.scout_last, scores)
+        return {"ok": True, "applied": n, "bad_lines": bad,
+                "rows": S.scout_last["rows"], "meta": S.scout_last["meta"]}
+
+    def _scout_report(self) -> dict:
+        if not S.scout_last:
+            return {"ok": False, "error": "请先生成找剧清单"}
+        return {"ok": True, "md": SC.report(S.scout_last)}
+
     def _export(self, body: dict) -> dict:
         rows = body.get("rows") or []
         cols = body.get("cols") or ["name", "group", "pub", "type", "tags",
                                     "theater", "promoter", "reason", "priority"]
+        headers = body.get("headers") or ["剧目名称", "所属分组", "上线时间", "剧目类型", "题材类型",
+                                          "剧场", "推广", "推荐理由", "优先级"]
         buf = io.StringIO()
         w = csv.writer(buf)
-        w.writerow(["剧目名称", "所属分组", "上线时间", "剧目类型", "题材类型",
-                    "剧场", "推广", "推荐理由", "优先级"])
+        w.writerow(headers)
         for r in rows:
             w.writerow([_fmt(r.get(c)) for c in cols])
         return {"ok": True, "csv": buf.getvalue()}
