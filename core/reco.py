@@ -14,7 +14,7 @@ MAX_PER_GROUP = 20       # 每组最多推荐条数（上限）
 MIN_PER_GROUP = 1        # 每组最少推荐条数
 ISOLATED = ("停用",)      # 隔离区不出推荐
 
-GROUP_ORDER_HINT = ["弃用组", "现实向", "女频", "潜力", "热门", "养号", "人外/奇幻", "新号组"]
+GROUP_ORDER_HINT = ["弃用组", "女频", "潜力", "热门", "养号", "人外/奇幻", "新号组"]  # 现实向 11-30 已删（9 主页迁热门）
 
 
 def base_group(name: str) -> str:
@@ -459,8 +459,6 @@ def _fits(c) -> dict:
     f = {}
     if "人外/奇幻" in t:
         f["人外/奇幻"] = 5
-    if "现实向" in t:
-        f["现实向"] = 5
     if female:
         f["女频"] = 6 if "豪门/总裁" in t else 5
     if typ == "爆款" or pro > PROMO_HOT:
@@ -633,10 +631,8 @@ def assign(ctx, names: list, log=print) -> dict:
         typ, why = G.classify_type(best["pub"], best["promoter"], best["tag"])
         if "人外/奇幻" in tags:
             grp = "人外/奇幻"
-        elif "现实向" in tags:
-            grp = "现实向"
         else:
-            grp = "女频"
+            grp = "女频"   # 现实向组 11-30 已删（主页迁热门），现实向题材不再定向
         stock = lidx.get(G.n3(name)) or []
         stock_txt = ("已有素材 " + "、".join("%s %d集" % (x["group"], x["eps"])
                                        for x in stock if x["eps"] > 0)) if any(
