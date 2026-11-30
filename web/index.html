@@ -12,7 +12,7 @@
     <span class="logo">北斗</span>
     <div>
       <h1>短剧素材推荐助手</h1>
-      <p class="sub">按发布组推荐 · 剧名定组 · <span id="verTag">…</span></p>
+      <p class="sub">按发布组推荐 · 剧名定组 · 找剧 · <span id="verTag">…</span></p>
     </div>
   </div>
   <div class="top-right">
@@ -53,6 +53,7 @@
   <nav class="tabs">
     <button class="tab active" data-tab="reco">① 按发布组推荐</button>
     <button class="tab" data-tab="assign">② 剧名定组</button>
+    <button class="tab" data-tab="scout">③ 找剧（爆款筛选）</button>
   </nav>
 
   <section id="tab-reco" class="tabpane">
@@ -81,6 +82,33 @@
       <span id="assignInfo" class="muted"></span>
     </div>
     <div class="table-wrap"><table id="tblAssign"></table></div>
+  </section>
+
+  <section id="tab-scout" class="tabpane hidden">
+    <div class="pane-head">
+      <p class="hint">口径：viral-drama-scout v3.7 · 只做高光切片不做混剪 · 优先级 = 平台＞题材匹配＞HSD。硬排除 ReelShort（实测 0 单）；平台客单锚点：YourChannel $63.5 / Playlet $63.2 / DramaBox $59.9 / StardustTV $47.4 / NetShort $20.9 / MoboReels $1.6。预评分覆盖元数据（集数/锁点/分成/第一人称被夺/推广/出单验证）；首帧钩子与 HSD 需人工判读正片后回填六判据（每条 0-2，满分 12），S 级加严需平台 ∈ YourChannel/Playlet/DramaBox。</p>
+      <div class="pane-actions">
+        <button id="btnExport3" class="ghost small">导出 CSV</button>
+        <button id="btnCopy3" class="ghost small">复制表格</button>
+        <button id="btnCopyReport" class="ghost small">复制报告</button>
+      </div>
+    </div>
+    <div class="pane-actions left">
+      <label class="muted"><input id="onlyEnglish" type="checkbox" checked/> 只看英文剧</label>
+      <button id="btnScout" class="ok">生成找剧清单</button>
+      <span id="scoutInfo" class="muted"></span>
+    </div>
+    <div id="scoutMeta" class="meta"></div>
+    <div class="table-wrap"><table id="tblScout"></table></div>
+    <details class="scout-manual">
+      <summary>人工六判据回填（判读完正片后用）</summary>
+      <p class="tip">每行：剧名 + 6 个 0-2 整数（首帧钩子 高光密度HSD 强符号 第一人称处境 颜值服化道 情绪可闭合），例：<code>The Savage King's Captive 2 2 1 2 1 2</code>。回填后按总分重新分级（≥8 S / 6-7 A / 4-5 B+ / &lt;4 放弃）。</p>
+      <textarea id="manualScores" rows="4" placeholder="The Savage King's Captive 2 2 1 2 1 2"></textarea>
+      <div class="pane-actions left">
+        <button id="btnScoutApply" class="ok">应用人工评分</button>
+        <span id="scoutApplyInfo" class="muted"></span>
+      </div>
+    </details>
   </section>
 
   <section class="foot muted">
