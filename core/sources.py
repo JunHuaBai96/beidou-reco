@@ -17,6 +17,7 @@ UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0 Safari/537.36")
 
 DASHBOARD_URL = "https://drama-dashboard.app.workbuddy.host/?sharecode=Y3P4I557RB"
+TEAM_DASHBOARD_URL = "https://my-team-drama-dashboard.app.workbuddy.host/?sharecode=K3D3R6O4XP"
 MONITOR_URL = "https://e6efc0c913ac4c26b646abfbb6e6b0e6.app.codebuddy.work"
 
 FEISHU_TABLES = {
@@ -48,6 +49,68 @@ def fetch_dashboard() -> dict:
     if days:
         out["today_data"] = days[-1]
         out["yesterday"] = days[-2] if len(days) > 1 else None
+    return out
+
+
+def fetch_team_dashboard() -> dict:
+    """三组短剧数据看板（my-team-drama-dashboard，__TEAM_DATA__）。
+
+    与二组 __DRAMA__ 的差异：字段用 revenue / share_amount，出单明细里的
+    发布组是「剧目级 groups[]」而不是每行一个 group_name。这里归一成与
+    fetch_dashboard 相同的 {today_data, yesterday, year_rank, days} 结构，
+    方便推荐层只写一套口径。
+    """
+    html = _get(TEAM_DASHBOARD_URL, 40)
+    m = re.search(r"window\.__TEAM_DATA__\s*=\s*(\{.*?\});?\s*</script>", html, re.S)
+    if not m:
+        raise RuntimeError("三组看板页面结构变化，未找到 __TEAM_DATA__ 数据块")
+    data = json.loads(m.group(1))
+    days = sorted(data.get("days") or [], key=lambda x: x.get("date") or "")
+
+    # 归一每行剧目：group_name 取 groups[0].group_name，金额字段对齐二组
+    def norm_day(day):
+        if not day:
+            return None
+        out = dict(day)
+        dramas = []
+        for x in day.get("dramas") or []:
+            y = dict(x)
+            y["sum_order_amount"] = y.get("sum_order_amount", y.get("revenue", 0))
+            y["sum_share_amount"] = y.get("sum_share_amount", y.get("share_amount", 0))
+            if not y.get("group_name"):
+                gs = y.get("groups") or []
+                y["group_name"] = (gs[0].get("group_name") if gs else "") or ""
+            y["group_names"] = [g.get("group_name") for g in (y.get("groups") or [])
+                                if g.get("group_name")]
+            dramas.append(y)
+        out["dramas"] = dramas
+        t = dict(out.get("totals") or {})
+        t["sum_order_amount"] = t.get("sum_order_amount", t.get("revenue", 0))
+        t["sum_share_amount"] = t.get("sum_share_amount", t.get("share_amount", 0))
+        out["totals"] = t
+        return out
+
+    norm_days = [norm_day(d) for d in days]
+    # 剧目榜：跨日聚合
+    rank = {}
+    for d in norm_days:
+        for x in d.get("dramas") or []:
+            k = x.get("serial_name") or ""
+            if not k:
+                continue
+            r = rank.setdefault(k, {"serial_name": k, "app_id": x.get("app_id"),
+                                    "app_name": x.get("app_name"), "order_count": 0,
+                                    "sum_order_amount": 0.0, "sum_share_amount": 0.0})
+            r["order_count"] += int(x.get("order_count") or 0)
+            r["sum_order_amount"] += float(x.get("sum_order_amount") or 0)
+            r["sum_share_amount"] += float(x.get("sum_share_amount") or 0)
+    year_rank = sorted(rank.values(), key=lambda r: -r["order_count"])
+    out = {"generated": data.get("generated_at"), "today": data.get("today"),
+           "user": data.get("user") or {}, "totals": data.get("totals") or {},
+           "year_rank": year_rank[:50], "days": days}
+    if norm_days:
+        out["today_data"] = norm_days[-1]
+        out["yesterday"] = norm_days[-2] if len(norm_days) > 1 else None
     return out
 
 
