@@ -27,6 +27,39 @@ APP2NAME = {a: n for n, a in THEATERS}
 NAME2APP = {n: a for n, a in THEATERS}
 
 
+def fmt_pub(v) -> str:
+    """把上线时间规范成 YYYY-MM-DD。
+
+    飞书「上线时间/剧上架日期」常是毫秒时间戳（如 1795993440000），
+    reco 里 str()[:10] 截断后变成 10 位秒级数字（1795993440），
+    前端就显示成一串数字。这里统一识别三类输入：
+      13 位毫秒 / 10 位秒级 Unix 时间戳、Excel 日期序号、已是日期字符串。
+    """
+    s = str(v or "").strip()
+    if not s or s in ("—", "-", "None"):
+        return ""
+    if re.match(r"^\d{4}-\d{1,2}-\d{1,2}", s):
+        return s[:10]
+    m = re.match(r"^(\d{4})/(\d{1,2})/(\d{1,2})", s)
+    if m:
+        return "%04d-%02d-%02d" % (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    if re.fullmatch(r"\d{10,13}", s):
+        n = int(s)
+        if len(s) == 13:
+            n //= 1000
+        try:
+            return __import__("datetime").datetime.fromtimestamp(n).strftime("%Y-%m-%d")
+        except Exception:
+            return ""
+    if re.fullmatch(r"\d{5,6}(\.\d+)?", s):     # Excel 1900 日期序号
+        try:
+            base = __import__("datetime").date(1899, 12, 30)
+            return (base + __import__("datetime").timedelta(days=float(s))).strftime("%Y-%m-%d")
+        except Exception:
+            return ""
+    return s[:10]
+
+
 def norm(s: str) -> str:
     s = s or ""
     for a, b in (("\u2019", "'"), ("\u2018", "'"), ("\u2011", "-"), ("\u2010", "-"),
