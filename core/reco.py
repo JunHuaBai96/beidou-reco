@@ -23,7 +23,7 @@ def base_group(name: str) -> str:
 
 
 # ---------------------------------------------------------------- 上下文
-def build_context(mcp, feishu=None, log=print) -> dict:
+def build_context(mcp, feishu=None, log=print, prev_ctx: dict | None = None) -> dict:
     ctx = {"generated": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
            "sources": {}, "errors": []}
 
@@ -60,15 +60,17 @@ def build_context(mcp, feishu=None, log=print) -> dict:
     ctx["sources"]["素材库"] = "、".join("%s %d集" % (g["name"], g["eps"]) for g in groups)
 
     # 3) 出单（按剧聚合，含所属组）
-    orders = {}
-    try:
-        for r in mcp.orders():
+    #    网关 504 时：先沿用上次缓存的订单，并把降级如实写进 errors/sources，
+    #    避免整段出单数据丢失导致「注意：出单数据：call failed」。
+    def _aggregate(rows) -> dict:
+        out = {}
+        for r in rows or []:
             name = (r.get("serial_name") or "").strip()
             if not name:
                 continue
             k = G.n3(name)
-            o = orders.setdefault(k, {"name": name, "count": 0, "amount": 0.0,
-                                      "groups": set(), "last": "", "app": ""})
+            o = out.setdefault(k, {"name": name, "count": 0, "amount": 0.0,
+                                   "groups": set(), "last": "", "app": ""})
             o["count"] += int(r.get("order_count") or 0)
             o["amount"] += float(r.get("sum_order_amount") or 0)
             if r.get("group_name"):
@@ -77,12 +79,29 @@ def build_context(mcp, feishu=None, log=print) -> dict:
             if lt > o["last"]:
                 o["last"] = lt
                 o["app"] = r.get("app_id") or o["app"]
+        for o in out.values():
+            o["groups"] = sorted(o["groups"])
+        return out
+
+    orders, order_degraded = {}, False
+    try:
+        orders = _aggregate(mcp.orders())
     except Exception as e:
-        ctx["errors"].append("出单数据：%s" % e)
-    for o in orders.values():
-        o["groups"] = sorted(o["groups"])
+        order_degraded = True
+        old = (prev_ctx or {}).get("orders") or {}
+        if old:
+            orders = {k: {**v, "groups": sorted(v.get("groups") or [])}
+                      for k, v in old.items()}
+            ctx["sources"]["出单"] = "%d 部（网关超时，沿用上次缓存）" % len(orders)
+            log("出单接口异常，已沿用上次缓存 %d 部：%s" % (len(orders), str(e)[:100]))
+        else:
+            ctx["errors"].append("出单数据：%s" % e)
+            ctx["sources"]["出单"] = "获取失败（网关超时）"
+            log("出单接口异常且无缓存：%s" % str(e)[:100])
+    if not order_degraded:
+        ctx["sources"]["出单"] = "%d 部剧有订单" % len(orders)
     ctx["orders"] = orders
-    ctx["sources"]["出单"] = "%d 部剧有订单" % len(orders)
+    ctx["order_degraded"] = order_degraded
 
     # 4) 剧场广场（YC 全量 + 其余头部 300）
     plaza = {}
@@ -99,14 +118,20 @@ def build_context(mcp, feishu=None, log=print) -> dict:
                                      for a, v in plaza.items())
     log("广场：%s" % ctx["sources"]["剧目广场"])
 
-    # 5) 看板 / 监控面板
+    # 5) 看板 / 监控面板（二组 + 三组）
     from . import sources as S
     try:
         ctx["dashboard"] = S.fetch_dashboard()
-        ctx["sources"]["运营看板"] = "生成 %s" % ctx["dashboard"].get("generated")
+        ctx["sources"]["二组看板"] = "生成 %s" % ctx["dashboard"].get("generated")
     except Exception as e:
         ctx["dashboard"] = {}
-        ctx["errors"].append("看板：%s" % e)
+        ctx["errors"].append("二组看板：%s" % e)
+    try:
+        ctx["team_dashboard"] = S.fetch_team_dashboard()
+        ctx["sources"]["三组看板"] = "生成 %s" % ctx["team_dashboard"].get("generated")
+    except Exception as e:
+        ctx["team_dashboard"] = {}
+        ctx["errors"].append("三组看板：%s" % e)
     try:
         ctx["monitor"] = S.fetch_monitor()
         ctx["sources"]["上新监控"] = "%d 平台" % len(ctx["monitor"])
@@ -189,17 +214,21 @@ def recommend(ctx, want_per_group: int = MAX_PER_GROUP) -> dict:
     orders = ctx.get("orders") or {}
     fs = ctx.get("feishu") or {}
     dash = ctx.get("dashboard") or {}
+    team = ctx.get("team_dashboard") or {}
 
-    # 昨日出单（看板）与今日出单
+    # 昨日/今日出单：二组 + 三组看板合并（跨看板同剧累加）
     def dash_orders(day_key):
-        d = dash.get(day_key) or {}
         out = {}
-        for x in d.get("dramas") or []:
-            k = G.n3(x.get("serial_name"))
-            if k:
-                out[k] = {"count": int(x.get("order_count") or 0),
-                          "amount": float(x.get("sum_order_amount") or 0),
-                          "group": x.get("group_name") or ""}
+        for source in (dash, team):
+            d = source.get(day_key) or {}
+            for x in d.get("dramas") or []:
+                k = G.n3(x.get("serial_name"))
+                if not k:
+                    continue
+                o = out.setdefault(k, {"count": 0, "amount": 0.0, "group": ""})
+                o["count"] += int(x.get("order_count") or 0)
+                o["amount"] += float(x.get("sum_order_amount") or 0)
+                o["group"] = o["group"] or x.get("group_name") or ""
         return out
 
     y_orders = dash_orders("yesterday")
@@ -218,6 +247,7 @@ def recommend(ctx, want_per_group: int = MAX_PER_GROUP) -> dict:
         name = (name or "").strip()
         if not name or len(name) < 3:
             return
+        pub = G.fmt_pub(pub)   # 毫秒/秒时间戳、Excel 序号统一成 YYYY-MM-DD
         k = G.n3(name)
         c = cands.get(k)
         if c is None:
@@ -247,12 +277,12 @@ def recommend(ctx, want_per_group: int = MAX_PER_GROUP) -> dict:
         nm = r.get("剧名") or r.get("剧目") or ""
         add(nm, "必做推荐", 0, str(r.get("推荐理由") or ""),
             str(r.get("剧场") or ""), None, None,
-            str(r.get("剧上架日期") or "")[:10])
+            G.fmt_pub(r.get("剧上架日期")))
     # 4.2 每日剧单
     for r in fs.get("daily") or []:
         nm = r.get("剧名（热门版单）") or r.get("剧名") or ""
         add(nm, "每日剧单", int(r.get("排名") or 0), str(r.get("备注") or ""),
-            str(r.get("剧场") or ""), None, None, str(r.get("上线时间") or "")[:10])
+            str(r.get("剧场") or ""), None, None, G.fmt_pub(r.get("上线时间")))
     # 4.3 YC 一周新剧
     for r in fs.get("yc_new") or []:
         lang = str(r.get("语言") or "")
@@ -260,7 +290,7 @@ def recommend(ctx, want_per_group: int = MAX_PER_GROUP) -> dict:
             continue
         add(r.get("剧名") or "", "YC新剧", 0, "",
             "YourChannel", "yourchannel_drama",
-            int(r.get("推广达人数") or 0) or None, str(r.get("上线时间") or "")[:10],
+            int(r.get("推广达人数") or 0) or None, G.fmt_pub(r.get("上线时间")),
             ep=r.get("集数"))
     # 4.4 监控面板新剧（近 7 天，补冷门剧场）
     mon = ctx.get("monitor") or {}
@@ -270,10 +300,10 @@ def recommend(ctx, want_per_group: int = MAX_PER_GROUP) -> dict:
             if it["date"] >= _week_ago():
                 add(it["title"], "上新监控", 0, "", en, app, None, "20%s" % it["date"])
 
-    # 4.5 看板昨日/今日出单剧补充
+    # 4.5 看板昨日/今日出单剧补充（二组 + 三组榜单）
+    all_rank = list(dash.get("year_rank") or []) + list(team.get("year_rank") or [])
     for k, o in list(y_orders.items()) + list(t_orders.items()):
-        row = next((r for r in dash.get("year_rank") or []
-                    if G.n3(r.get("serial_name")) == k), None)
+        row = next((r for r in all_rank if G.n3(r.get("serial_name")) == k), None)
         if row:
             add(row.get("serial_name"), "看板出单", 0, "", row.get("app_name"), row.get("app_id"))
 
@@ -314,53 +344,59 @@ def recommend(ctx, want_per_group: int = MAX_PER_GROUP) -> dict:
         c["score"] = _score(c)
         c["fits"] = _fits(c)
 
-    # ---- 分组分配：先定每部剧最合适的组，再按紧张度轮流补 ----
-    used = set()
+    # ---- 分组分配：同一剧目允许跨组重复（各组独立选，不全局去重）----
+    # 养号/弃用组：优先刚上线的新剧（按上线日期降序），便于新剧快速起量铺量。
+    # 其余组：按综合分降序。
+    NEW_FIRST = ("养号", "弃用组")
+
+    def _pub_key(c):
+        """上线日期排序键，缺失排最后（返回负的序号，越大越新）。"""
+        p = G.fmt_pub(c.get("pub") or "")
+        if re.match(r"^\d{4}-\d{2}-\d{2}$", p):
+            try:
+                return -datetime.date.fromisoformat(p).toordinal()
+            except Exception:
+                pass
+        return 99999999
+
     plan = []
     for c in cands.values():
         order = sorted(c["fits"].items(), key=lambda kv: -kv[1])
         c["best_group"] = order[0][0] if order and order[0][1] > 0 else c["natural_group"]
 
-    picked_by = {}
-    for g in need:                      # 第一轮：只吃「最合适就是它」的候选
+    for g in need:                      # 每组独立挑选：同一剧目允许出现在多个组
         gb = base_group(g["name"])
-        pool = [c for c in cands.values() if c["best_group"] == gb]
-        pool.sort(key=lambda c: -c["score"])
+        seen = set()                    # 只防「同组内」重复
+        if gb in NEW_FIRST:
+            # 养号/弃用组：刚上线的新剧排前（上线日期降序），同日按适配度/分数
+            rank_key = lambda c: (_pub_key(c),
+                                   -c["fits"].get(gb, 0) if c["fits"].get(gb, 0) > 0 else 99,
+                                   -c["score"])
+        else:
+            rank_key = lambda c: (-c["fits"].get(gb, 0) if c["fits"].get(gb, 0) > 0 else 99,
+                                   -c["score"])
+
+        primary = [c for c in cands.values() if c["best_group"] == gb]
+        secondary = [c for c in cands.values()
+                     if c["best_group"] != gb and c["fits"].get(gb, 0) > 0]
+        if gb in NEW_FIRST:
+            # 养号/弃用：新剧优先压过题材对口，整池统一按上线日期排序
+            pool = primary + secondary
+            pool.sort(key=rank_key)
+        else:
+            primary.sort(key=rank_key)
+            secondary.sort(key=rank_key)
+            pool = primary + secondary
         picked = []
         for c in pool:
-            if G.n3(c["name"]) in used:
-                continue
             if len(picked) >= want_per_group:
                 break
+            k = G.n3(c["name"])
+            if k in seen:
+                continue
             picked.append(c)
-            used.add(G.n3(c["name"]))
-        picked_by[g["name"]] = picked
-
-    # 第二轮：水填式补位——所有组轮流各取一条，共享候选均分，避免先取满的组吃光
-    progressed = True
-    while progressed:
-        progressed = False
-        for g in need:
-            gb = base_group(g["name"])
-            picked = picked_by[g["name"]]
-            if len(picked) >= want_per_group:
-                continue
-            best, best_key = None, None
-            for c in cands.values():
-                if G.n3(c["name"]) in used or c["fits"].get(gb, 0) <= 0:
-                    continue
-                key = (-c["fits"].get(gb, 0), -c["score"])
-                if best_key is None or key < best_key:
-                    best_key, best = key, c
-            if best is None:
-                continue
-            best["moved"] = True
-            picked.append(best)
-            used.add(G.n3(best["name"]))
-            progressed = True
-
-    for g in need:
-        for c in picked_by[g["name"]]:
+            seen.add(k)
+        for c in picked:
             plan.append((g, c))
 
     rows = []
@@ -392,6 +428,9 @@ def recommend(ctx, want_per_group: int = MAX_PER_GROUP) -> dict:
             "generated": dash.get("generated"),
             "yesterday": _totals(dash.get("yesterday")),
             "today": _totals(dash.get("today_data")),
+            "team_generated": team.get("generated"),
+            "team_yesterday": _totals(team.get("yesterday")),
+            "team_today": _totals(team.get("today_data")),
         },
     }
     return {"summary": summary, "rows": rows}
