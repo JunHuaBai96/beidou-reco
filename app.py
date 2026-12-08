@@ -29,7 +29,7 @@ from core.mcp import DEFAULT_URL, Mcp, McpError
 from core.sources import Feishu
 
 APP_NAME = "北斗短剧素材推荐助手"
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 DEFAULT_PORT = 18765
 
 APP_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "BeidouReco")
@@ -120,7 +120,7 @@ class State:
     def refresh(self, log=print) -> dict:
         mcp = self.mcp()
         mcp.initialize(force=True)
-        ctx = reco.build_context(mcp, self.feishu(), log=log)
+        ctx = reco.build_context(mcp, self.feishu(), log=log, prev_ctx=self.ctx)
         ctx["_mcp"] = mcp
         self.ctx = ctx
         self.ctx_at = time.time()
