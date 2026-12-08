@@ -93,40 +93,54 @@ class Mcp:
         return (self._rpc("tools/list", {}) or {}).get("tools") or []
 
     # ---------- 业务调用 ----------
+    @staticmethod
+    def _transient(msg: str) -> bool:
+        """网关/CDN 瞬时故障：504/502/503/429/timeout，值得加长退避重试。"""
+        m = (msg or "").lower()
+        return any(x in m for x in ("504", "502", "503", "gateway time-out",
+                                    "timeout", "timed out", "429"))
+
     def call(self, tool: str, args: dict | None = None, tries: int = 4,
              timeout: int = 90) -> dict:
-        """返回工具业务 body（一般含 data/total/code）。"""
+        """返回工具业务 body（一般含 data/total/code）。
+
+        网关偶发 504（volc-dcdn/tengine）会当作业务 error 返回，不是 HTTPError，
+        因此必须在这里识别并退避重试；orders() 另外再做小页降级。
+        """
         args = args or {}
         with self._lock:
             self.initialize()
             last = None
             for i in range(tries):
                 self.calls += 1
+                transient = False
                 try:
                     res = self._rpc("tools/call", {"name": tool, "arguments": args},
                                     timeout=timeout)
                 except urllib.error.HTTPError as e:
                     last = "HTTP %s" % e.code
-                    time.sleep(min(2 + i * 2, 8))
-                    continue
+                    transient = self._transient(last)
+                except McpError as e:
+                    last = str(e)
+                    transient = self._transient(last)
                 except Exception as e:  # 网络/超时
                     last = repr(e)
-                    time.sleep(min(2 + i * 2, 8))
-                    continue
-                content = res.get("content") or []
-                txt = content[0].get("text", "") if content else ""
-                if res.get("isError"):
-                    raise McpError(txt[:300] or "工具调用失败")
-                out = _unwrap(txt)
-                if out is None:
-                    last = "返回无法解析: " + txt[:160]
-                    time.sleep(1 + i)
-                    continue
-                if out.get("code") == 429:
-                    last = "429 限流"
-                    time.sleep(3 + i * 3)
-                    continue
-                return out
+                    transient = self._transient(last)
+                else:
+                    content = res.get("content") or []
+                    txt = content[0].get("text", "") if content else ""
+                    if res.get("isError"):
+                        raise McpError(txt[:300] or "工具调用失败")
+                    out = _unwrap(txt)
+                    if out is None:
+                        last = "返回无法解析: " + txt[:160]
+                    elif out.get("code") == 429 or self._transient(str(out.get("msg") or "")):
+                        last = str(out.get("msg") or out.get("code"))
+                        transient = True
+                    else:
+                        return out
+                if i < tries - 1:
+                    time.sleep(min(2 + i * 3, 12) if transient else min(1 + i, 4))
             raise McpError("调用 %s 失败：%s" % (tool, last))
 
     # ---------- 便捷封装 ----------
@@ -167,18 +181,30 @@ class Mcp:
             return 0
 
     def orders(self, days: int = 30, page_size: int = 100) -> list:
-        """按剧聚合的订单（MCP 自带聚合），含 group_name / order_count / amount。"""
-        rows, page = [], 1
-        while True:
-            b = self.body("get_api_fb_order_sett_list",
-                          {"page": page, "page_size": page_size, "sort_by": "order_count",
-                           "order": "desc"})
-            d = b.get("data") or []
-            rows.extend(d)
-            if len(d) < page_size or page >= 12:
-                break
-            page += 1
-        return rows
+        """按剧聚合的订单（MCP 自带聚合），含 group_name / order_count / amount。
+
+        该接口网关偶发 504（volc-dcdn/tengine）：先按大页多重试，整页失败再降级
+        小页（实测 50 条/页成功率显著更高）；仍失败抛错，由上层沿用上次缓存。
+        """
+        def _fetch(size: int, tries: int) -> list:
+            rows, page = [], 1
+            while True:
+                b = self.body("get_api_fb_order_sett_list",
+                              {"page": page, "page_size": size, "sort_by": "order_count",
+                               "order": "desc"}, tries=tries, timeout=120)
+                d = b.get("data") or []
+                rows.extend(d)
+                if len(d) < size or page >= 16:
+                    break
+                page += 1
+            return rows
+
+        try:
+            return _fetch(page_size, tries=6)
+        except McpError:
+            if page_size <= 50:
+                raise
+            return _fetch(50, tries=6)
 
     def report_groups(self, start: str, end: str) -> list:
         b = self.body("get_api_fb_report_group_list",
