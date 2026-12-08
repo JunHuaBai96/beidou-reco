@@ -145,7 +145,8 @@ function renderReco(data) {
   $("#recoMeta").innerHTML =
     `数据时间 ${esc(s.generated || "")}；每组条数：目标 ${esc(s.per_group ?? "-")}（实际 ${esc(cntText || "-")}）` +
     `；数据源：${Object.entries(s.sources || {}).map(([k, v]) => `${esc(k)} ${esc(v)}`).join(" · ")}` +
-    (d.yesterday ? `<br/>看板昨日 ${esc(d.yesterday.date)}：${d.yesterday.order_count} 单 ¥${d.yesterday.amount}；今日：${d.today?.order_count ?? "-"} 单 ¥${d.today?.amount ?? "-"}` : "") +
+    (d.yesterday ? `<br/>二组看板 昨日 ${esc(d.yesterday.date)}：${d.yesterday.order_count} 单 ¥${d.yesterday.amount}；今日：${d.today?.order_count ?? "-"} 单 ¥${d.today?.amount ?? "-"}` : "") +
+    (d.team_yesterday ? `<br/>三组看板 昨日 ${esc(d.team_yesterday.date)}：${d.team_yesterday.order_count} 单 ¥${d.team_yesterday.amount}；今日：${d.team_today?.order_count ?? "-"} 单 ¥${d.team_today?.amount ?? "-"}` : "") +
     (s.feishu && s.feishu.configured && (s.feishu.core_ok || 0) < (s.feishu.core_total || 4)
       ? `<br/><span style="color:var(--warn)">飞书接入 ${s.feishu.core_ok}/${s.feishu.core_total}，未接入：${esc((s.feishu.blocked || []).join("、"))}（这些源未参与加权，建议去设置里检测修复）</span>` : "") +
     (s.errors && s.errors.length ? `<br/><span style="color:var(--warn)">注意：${esc(s.errors.join("；"))}</span>` : "");
