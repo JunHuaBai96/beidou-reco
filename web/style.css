@@ -89,6 +89,7 @@ td.name{font-weight:600;min-width:180px}
 .pri.暂缓{color:var(--muted);border-color:var(--line)}
 .gtag{font-size:11.5px;color:#9db7e6;background:rgba(77,141,255,.12);
   border:1px solid rgba(77,141,255,.3);padding:1px 7px;border-radius:10px;white-space:nowrap}
+.hot-tag{color:#ffcc66;background:rgba(255,160,60,.14);border-color:rgba(255,170,70,.4);font-weight:700}
 textarea{width:100%;background:var(--panel);border:1px solid var(--line);border-radius:10px;
   color:var(--text);padding:12px;font:13px/1.6 Consolas,"Microsoft YaHei",monospace;resize:vertical}
 .foot{margin-top:22px;line-height:1.8}
