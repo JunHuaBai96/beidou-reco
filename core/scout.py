@@ -5,15 +5,17 @@
 
 - 第一原则：只做高光切片，不做混剪——单点爆发、3 秒见冲突、脱离前情独立成立。
 - 铁律 2（硬排除）：ReelShort 实测 0 单（4 部爆款剧单全零），直接砍。
-- 铁律 4：HSD 只回答「有没有料可切」，不回答「能不能出单」；真正的优先级是
-  平台 > 题材匹配 > HSD。
+- 铁律 4：HSD 只回答「有没有料可切」，不回答「能不能出单」；优先级 =
+  官方热榜 > 平台 > 题材匹配 > HSD（v1.5 起纳入剧场官方热榜推荐剧单）。
+- 官方热榜：FlickReels 等剧场官网推荐位/热榜剧单，命中 +2 分并标「🔥官方热榜」，
+  与平台客单、题材匹配共同参与分级。
 - 铁律 5（平台客单锚点）：YourChannel $63.5 / Playlet $63.2 / DramaBox $59.9 /
   StardustTV $47.4 / NetShort $20.9 / MoboReels $1.6 / ReelShort $0。
   平台决定客单，集数不作门槛（与客单无单调关系）。
 - Step 3 元数据快筛：集数 ≥60 客单潜力（一级权重）、锁点 5-12 主流付费位、
   分成 ≥65% 优先、分成 <50% 且集数 <30 降级、简介第一人称被夺加分。
 - Step 6 六判据评分：每条 0-2 分满分 12；≥8 S / 6-7 A / 4-5 B+ / <4 放弃；
-  S 级加严：必须平台 ∈ YourChannel / Playlet / DramaBox，否则降 A（平台错配）。
+  v1.5 起 S 级纯按分数线判定，取消「必须 YourChannel/Playlet/DramaBox」的平台限制。
 - Step 5 BL 专项：BL 剧单独标注；YourChannel 的 BL 剧实测零单（平台错配警告）。
 - Step 7 报告：固定六节结构（数据结构 / S 级 / A 级 / B+ / 放弃名单 / 数据局限）。
 
@@ -50,7 +52,10 @@ _PLATFORM_PTS = {
     "moboreels": (0.5, "极低客单平台（$1.6）"),
     # kalostv 未标定，按中位 1.0 计
 }
-S_PLATFORMS = ("yourchannel_drama", "playlet", "dramabox")   # S 级加严平台
+# v1.5：S 级不再限定平台，任何剧场 ≥8 分都可评 S。
+# 客单锚点仅作排序权重，不再作为 S 级准入门槛。
+HOTLIST_BONUS = 2.0        # 命中剧场官方热榜加分
+HOTLIST_NOTE = "🔥官方热榜"
 
 CRIT_NAMES = ("首帧钩子", "高光密度HSD", "强符号", "第一人称处境", "颜值服化道", "情绪可闭合")
 
@@ -113,8 +118,13 @@ def scout(ctx, only_english: bool = True) -> dict:
     plaza = ctx.get("plaza") or {}
     orders = ctx.get("orders") or {}
     lidx = _lib_index(ctx)
+    from . import hotlist as H
+    hkeys = H.hot_keys(ctx.get("hotlist"))
+    hl_info = ctx.get("hotlist") or {}
     meta = {"theaters": {}, "dropped_lang": 0, "excluded": [], "dup_merged": 0,
-            "only_english": bool(only_english), "errors": list(ctx.get("errors") or [])}
+            "only_english": bool(only_english), "errors": list(ctx.get("errors") or []),
+            "hotlist_count": len(hkeys), "hotlist_degraded": bool(hl_info.get("degraded")),
+            "hotlist_generated": hl_info.get("generated")}
 
     # 1) 收集 + 跨剧场去重（同一剧保留客单最高的平台，其余记 also_on）
     best = {}
@@ -169,8 +179,12 @@ def scout(ctx, only_english: bool = True) -> dict:
         oc = _int(o.get("count"))
         bl = _is_bl(tags, name, desc)
         loss, loss_hit = _first_person_loss(desc)
+        hot = G.n3(name) in hkeys
 
         pts, notes = 0.0, []
+        if hot:
+            pts += HOTLIST_BONUS
+            notes.append(HOTLIST_NOTE + "（剧场官方热榜推荐）")
         p_pts, p_note = _PLATFORM_PTS.get(c["app"], (1.0, "平台客单未标定"))
         pts += p_pts
         notes.append("平台 %s" % p_note)
@@ -226,7 +240,7 @@ def scout(ctx, only_english: bool = True) -> dict:
             "rpc": RPC_ANCHOR.get(c["app"]),
             "ep": ep or None, "lock": lock, "share": share, "promoter": pro or None,
             "pub": (r.get("publish_at") or "")[:10],
-            "tags": tags, "bl": bl,
+            "tags": tags, "bl": bl, "hot": hot,
             "crit": [None] * 6,          # 六判据人工分（None=未人工判读）
             "manual": False,
             "score": score,
@@ -247,6 +261,7 @@ def scout(ctx, only_english: bool = True) -> dict:
     # 4) 排序：等级 > 分数 > 客单 > 推广
     out = [c["row"] for c in rows]
     out.sort(key=lambda x: (GRADE_ORDER.get(x["grade"], 4), -x["score"],
+                            -(1 if x.get("hot") else 0),
                             -(x["rpc"] or 0), -(x["promoter"] or 0)))
     for i, x in enumerate(out, 1):
         x["rank"] = i
@@ -266,13 +281,12 @@ def _counts(rows: list) -> dict:
 
 
 def _grade(score: float, row: dict) -> tuple:
-    """Step 6 分级 + S 级加严（平台 ∈ YourChannel/Playlet/DramaBox）。"""
+    """Step 6 分级（v1.5：S 级纯按分数线，不限平台）。"""
     if score >= 8:
-        if row["app"] in S_PLATFORMS:
-            return "S", "平台达标（高客单）+ 六判据 ≥8"
-        return "A", "内容强但平台错配（S 级需 YourChannel / Playlet / DramaBox，实测客单 $60+）"
+        extra = " + 官方热榜" if row.get("hot") else ""
+        return "S", "六判据 ≥8%s（S 级不设平台门槛）" % extra
     if score >= 6:
-        return "A", "六判据 6-7，或内容强但平台错配（可换平台）"
+        return "A", "六判据 6-7"
     if score >= 4:
         return "B+", "六判据 4-5，备选"
     return "放弃", "六判据 <4，无爆款潜质"
@@ -327,13 +341,12 @@ def apply_manual(res: dict, scores: dict) -> int:
         total = sum(sc)
         r["score"] = total
         grade, why = _grade(total, r)
-        if r["app"] not in S_PLATFORMS and grade == "S":
-            grade, why = "A", "内容强但平台错配（S 级需 YourChannel / Playlet / DramaBox）"
         r["grade"], r["grade_why"] = grade, why
         n += 1
     if n:
         rows = res["rows"]
         rows.sort(key=lambda x: (GRADE_ORDER.get(x["grade"], 4), -x["score"],
+                                 -(1 if x.get("hot") else 0),
                                  -(x["rpc"] or 0), -(x["promoter"] or 0)))
         for i, x in enumerate(rows, 1):
             x["rank"] = i
@@ -350,7 +363,8 @@ def report(res: dict) -> str:
     L = []
     L.append("# 找剧清单（高光切片向）")
     L.append("")
-    L.append("口径：viral-drama-scout v3.7 · 只做高光切片不做混剪 · 优先级 = 平台 > 题材匹配 > HSD")
+    L.append("口径：viral-drama-scout v3.7（v1.5 找剧口径）· 只做高光切片不做混剪 · 优先级 = 官方热榜 > 平台 > 题材匹配 > HSD")
+    L.append("分级：六判据 ≥8=S / 6-7=A / 4-5=B+ / <4=放弃；S 级不设平台门槛，命中剧场官方热榜 +2 分。")
     L.append("")
     L.append("## 一、数据结构")
     L.append("")
@@ -358,6 +372,9 @@ def report(res: dict) -> str:
     L.append("- 跨剧场去重合并 %d 部；非英文剔除 %d 部；硬排除（ReelShort）%d 部"
              % (meta.get("dup_merged") or 0, meta.get("dropped_lang") or 0,
                 len(meta.get("excluded") or [])))
+    L.append("- 剧场官方热榜：命中 %d 部（生成 %s%s）"
+             % (meta.get("hotlist_count") or 0, meta.get("hotlist_generated") or "—",
+                "，沿用缓存" if meta.get("hotlist_degraded") else ""))
     L.append("- 进入筛选 %d 部：S %d · A %d · B+ %d · 放弃 %d"
              % (meta.get("total") or 0, cnt.get("S", 0), cnt.get("A", 0),
                 cnt.get("B+", 0), cnt.get("放弃", 0)))
@@ -394,7 +411,8 @@ def report(res: dict) -> str:
     L.append("")
     L.append("- 工具预评分只覆盖元数据（平台/集数/锁点/分成/简介/出单），首帧钩子与 HSD/HCC 需人工判读正片（本地每 2 秒 1 帧抽帧流程），未回填前等级仅按预评分。")
     L.append("- 出单为近 30 天 MCP 聚合口径，未剔除零单组流量、未做窗口对齐；与看板对比时注意窗口差异。")
-    L.append("- 平台客单为历史实测均值（铁律 5），KalosTV 未标定按中位计。")
+    L.append("- 平台客单为历史实测均值（铁律 5），新剧场未标定的一律按中位 $30 计；客单仅作排序权重，不作 S 级门槛。")
+    L.append("- 官方热榜来自剧场官网推荐位（当前 FlickReels 稳定可达，其余剧场官网多反爬），仅作加权信号；上游失败时沿用上次缓存。")
     L.append("- 广场的上线时间/推广人数可能因平台重新上架被重置。")
     L.append("")
     return "\n".join(L)
