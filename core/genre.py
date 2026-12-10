@@ -19,12 +19,24 @@ import sys
 TAGS = ("ABO/狼人", "校园/体育", "黑帮/犯罪", "豪门/总裁", "人外/奇幻", "娱乐圈/竞技",
         "穿越/系统/重生", "现实向", "女频", "男频", "男同")
 
+# 全量剧场（对齐北斗后台剧场筛选栏：20 家 + YourChannel）。
+# 说明：早期版本只拉 8 家，找剧口径扩展后覆盖全部可投放剧场。
 THEATERS = [("YourChannel", "yourchannel_drama"), ("ReelShort", "reelshort"),
             ("NetShort", "netshort"), ("DramaBox", "dramabox"),
             ("StardustTV", "stardusttv"), ("Playlet", "playlet"),
-            ("KalosTV", "kalostv"), ("MoboReels", "moboreels")]
+            ("KalosTV", "kalostv"), ("MoboReels", "moboreels"),
+            ("DramaWave", "dramawave"), ("ShortMax", "shortmax"),
+            ("LoveShots", "loveshots"), ("FlickReels", "flickreels"),
+            ("GoodShort", "goodshort"), ("FlareFlow", "flareflow"),
+            ("HoneyReels", "honeyreels"), ("DreameShort", "dreameshort"),
+            ("TopShort", "topshort"), ("StarShort", "starshort"),
+            ("Sereal+", "sereal"), ("TouchShort", "touchshort")]
 APP2NAME = {a: n for n, a in THEATERS}
 NAME2APP = {n: a for n, a in THEATERS}
+
+# 头部剧场（拉全量/深翻页）：其余剧场只浅拉，避免刷新过慢。
+HEAD_THEATERS = {"yourchannel_drama", "flickreels", "shortmax", "dramabox",
+                 "netshort", "dramawave", "playlet"}
 
 
 def fmt_pub(v) -> str:
