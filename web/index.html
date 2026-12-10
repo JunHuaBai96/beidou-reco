@@ -12,7 +12,7 @@
     <span class="logo">北斗</span>
     <div>
       <h1>短剧素材推荐助手</h1>
-      <p class="sub">按发布组推荐 · 剧名定组 · 找剧 · <span id="verTag">…</span></p>
+      <p class="sub">按发布组推荐 · 剧名定组 · 找剧 · 找新剧 · <span id="verTag">…</span></p>
     </div>
   </div>
   <div class="top-right">
@@ -54,6 +54,7 @@
     <button class="tab active" data-tab="reco">① 按发布组推荐</button>
     <button class="tab" data-tab="assign">② 剧名定组</button>
     <button class="tab" data-tab="scout">③ 找剧（爆款筛选）</button>
+    <button class="tab" data-tab="new">④ 找新剧（131天口径）</button>
   </nav>
 
   <section id="tab-reco" class="tabpane">
@@ -107,6 +108,57 @@
       <div class="pane-actions left">
         <button id="btnScoutApply" class="ok">应用人工评分</button>
         <span id="scoutApplyInfo" class="muted"></span>
+      </div>
+    </details>
+  </section>
+
+  <section id="tab-new" class="tabpane hidden">
+    <div class="pane-head">
+      <p class="hint">口径：drama-release-priority v4.5（131 天全量题材×剧场矩阵）· 新剧 = 上线 N 天内且与出单库无交叉（已有订单按复投另计） · 题材取命中最高的两个剧场均额求和、饱和曲线归一 · 官方热榜命中 🔥 +2 · 重生标题一票否决 · 剧场 RPM 本地无曝光字段，仅作基线参考，不能当收益预测。</p>
+      <div class="pane-actions">
+        <button id="btnNewExport" class="ghost small">导出 CSV</button>
+        <button id="btnNewCopy" class="ghost small">复制表格</button>
+        <button id="btnNewReport" class="ghost small">复制报告</button>
+      </div>
+    </div>
+    <div class="pane-actions left wrap">
+      <label class="muted">上线窗口
+        <select id="newDays"><option value="7">7 天</option><option value="14" selected>14 天</option><option value="30">30 天</option><option value="60">60 天</option></select>
+      </label>
+      <label class="muted">剧场
+        <select id="newTheater">
+          <option value="all">全部剧场</option>
+          <option value="yourchannel_drama">YourChannel</option><option value="flickreels">FlickReels</option>
+          <option value="netshort">NetShort</option><option value="dramabox">DramaBox</option>
+          <option value="stardusttv">StardustTV</option><option value="playlet">Playlet</option>
+          <option value="kalostv">KalosTV</option><option value="moboreels">MoboReels</option>
+          <option value="dramawave">DramaWave</option><option value="shortmax">ShortMax</option>
+          <option value="loveshots">LoveShots</option><option value="goodshort">GoodShort</option>
+          <option value="flareflow">FlareFlow</option><option value="honeyreels">HoneyReels</option>
+          <option value="dreameshort">DreameShort</option><option value="topshort">TopShort</option>
+          <option value="starshort">StarShort</option><option value="sereal">Sereal+</option>
+          <option value="touchshort">TouchShort</option><option value="reelshort">ReelShort（硬排除）</option>
+        </select>
+      </label>
+      <label class="muted">最低等级
+        <select id="newMinGrade"><option value="all">全部</option><option value="S">S</option><option value="A">A 及以上</option><option value="B+">B+ 及以上</option></select>
+      </label>
+      <label class="muted"><input id="newOnlyEnglish" type="checkbox" checked/> 只看英文剧</label>
+      <label class="muted"><input id="newExcludeOrdered" type="checkbox" checked/> 排除已出单（复投另计）</label>
+      <label class="muted"><input id="newRebornVeto" type="checkbox" checked/> 重生一票否决</label>
+      <label class="muted"><input id="newLowValue" type="checkbox" checked/> 砍低价值剧场</label>
+      <button id="btnFindNew" class="ok">找新剧</button>
+      <span id="newInfo" class="muted"></span>
+    </div>
+    <div id="newMeta" class="meta"></div>
+    <div class="table-wrap"><table id="tblNew"></table></div>
+    <details class="scout-manual">
+      <summary>人工台词/HSD 回填（判读正片后用）</summary>
+      <p class="tip">每行：剧名 + 6 个 0-2 整数（首帧钩子 高光密度HSD 强符号 第一人称处境 颜值服化道 情绪可闭合）。v4.5 台词层占 55%，是主判据；回填后重新分级。</p>
+      <textarea id="newManualScores" rows="4" placeholder="The Aloof Wolf King's Secret Thoughts 2 2 1 2 1 2"></textarea>
+      <div class="pane-actions left">
+        <button id="btnNewApply" class="ok">应用人工评分</button>
+        <span id="newApplyInfo" class="muted"></span>
       </div>
     </details>
   </section>
