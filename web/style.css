@@ -72,6 +72,8 @@ input.num{width:64px;background:var(--panel2);color:var(--text);border:1px solid
 .hint{margin:0;color:var(--muted);font-size:12.5px;max-width:900px}
 .pane-actions{display:flex;gap:8px;align-items:center}
 .pane-actions.left{margin:10px 0}
+.pane-actions.left.wrap{flex-wrap:wrap;row-gap:8px}
+select{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:5px 8px;font-size:12.5px}
 .meta{color:var(--muted);font-size:12px;margin:6px 0 10px;line-height:1.7}
 .table-wrap{overflow:auto;border:1px solid var(--line);border-radius:10px;background:var(--panel)}
 table{border-collapse:collapse;width:100%;min-width:1080px}
