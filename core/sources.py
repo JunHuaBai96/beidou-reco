@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import json
 import re
+import socket
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -28,10 +30,40 @@ FEISHU_TABLES = {
 }
 
 
-def _get(url: str, timeout: int = 30) -> str:
-    req = urllib.request.Request(url, headers={"User-Agent": UA})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return r.read().decode("utf-8", "replace")
+class GatewayError(RuntimeError):
+    """网关瞬态错误（502/503/504 等），可重试/可降级。"""
+
+
+# 网关层瞬态错误：502 Bad Gateway（ CDN / tengine 偶发）、503、504、429
+_GATEWAY_CODES = (429, 500, 502, 503, 504)
+
+
+def _get(url: str, timeout: int = 30, tries: int = 4) -> str:
+    """带退避重试的 GET。
+
+    看板挂在 WorkBuddy 应用网关后，偶发 502 Bad Gateway（tengine/CDN 层瞬态），
+    单次请求会直接抛 HTTPError 502。这里对网关瞬态码做指数退避重试，
+    全部失败才抛 GatewayError，交由上层沿用缓存降级。
+    """
+    last = None
+    for i in range(max(1, tries)):
+        req = urllib.request.Request(url, headers={"User-Agent": UA})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return r.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            last = "HTTP %d %s" % (e.code, (e.reason or "")[:40])
+            if e.code in _GATEWAY_CODES and i < tries - 1:
+                time.sleep(min(1 + i * 1.5, 6))
+                continue
+            raise GatewayError(last)
+        except (urllib.error.URLError, TimeoutError, socket.timeout) as e:
+            last = str(e)[:100]
+            if i < tries - 1:
+                time.sleep(min(1 + i * 1.5, 6))
+                continue
+            raise GatewayError(last)
+    raise GatewayError(last or "请求失败")
 
 
 # ---------------- 运营看板 ----------------
