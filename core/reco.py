@@ -103,12 +103,17 @@ def build_context(mcp, feishu=None, log=print, prev_ctx: dict | None = None) -> 
     ctx["orders"] = orders
     ctx["order_degraded"] = order_degraded
 
-    # 4) 剧场广场（YC 全量 + 其余头部 300）
+    # 4) 剧场广场（全量 20 家；头部深翻页，长尾浅拉浅，order_field 只对部分剧场生效）
     plaza = {}
     for en, app in G.THEATERS:
         try:
-            plaza[app] = mcp.plaza(app, max_pages=(25 if app == "yourchannel_drama" else 3),
-                                   order_field=None if app == "yourchannel_drama" else "total_income")
+            if app == "yourchannel_drama":
+                mp, of = 25, None
+            elif app in G.HEAD_THEATERS:
+                mp, of = 6, None            # 头部剧场拉 600 部
+            else:
+                mp, of = 2, None            # 长尾剧场拉 200 部，控制刷新耗时
+            plaza[app] = mcp.plaza(app, max_pages=mp, order_field=of)
         except Exception as e:
             plaza[app] = []
             ctx["errors"].append("广场 %s：%s" % (en, e))
@@ -120,24 +125,51 @@ def build_context(mcp, feishu=None, log=print, prev_ctx: dict | None = None) -> 
 
     # 5) 看板 / 监控面板（二组 + 三组）
     from . import sources as S
-    try:
-        ctx["dashboard"] = S.fetch_dashboard()
-        ctx["sources"]["二组看板"] = "生成 %s" % ctx["dashboard"].get("generated")
-    except Exception as e:
-        ctx["dashboard"] = {}
-        ctx["errors"].append("二组看板：%s" % e)
-    try:
-        ctx["team_dashboard"] = S.fetch_team_dashboard()
-        ctx["sources"]["三组看板"] = "生成 %s" % ctx["team_dashboard"].get("generated")
-    except Exception as e:
-        ctx["team_dashboard"] = {}
-        ctx["errors"].append("三组看板：%s" % e)
+    prev = prev_ctx or {}
+    for key, fetch, label in (
+        ("dashboard", S.fetch_dashboard, "二组看板"),
+        ("team_dashboard", S.fetch_team_dashboard, "三组看板"),
+    ):
+        try:
+            ctx[key] = fetch()
+            ctx["sources"][label] = "生成 %s" % (ctx[key].get("generated") or "")
+            ctx[key]["_degraded"] = False
+        except Exception as e:
+            # 网关 502/504 等瞬态错误：重试耗尽后沿用上次缓存；连缓存也没有时
+            # 也只在 sources 里标注「暂不可用」并置 degraded，不写 errors——
+            # 看板只影响加权软信号，不应让界面出现「HTTP Error 502」红色报错。
+            old = prev.get(key) or {}
+            if old:
+                ctx[key] = {**old, "_degraded": True,
+                            "_degraded_reason": "%s：%s" % (label, str(e)[:80])}
+                ctx["sources"][label] = "%s（网关异常，沿用上次缓存）" % (old.get("generated") or "缓存")
+                log("%s 拉取失败，沿用上次缓存：%s" % (label, str(e)[:100]))
+            else:
+                ctx[key] = {"_degraded": True, "days": [], "year_rank": [],
+                            "_degraded_reason": "%s：%s" % (label, str(e)[:80])}
+                ctx["sources"][label] = "暂不可用（网关异常，未参与加权）"
+                log("%s 拉取失败且无缓存，本次不参与加权：%s" % (label, str(e)[:100]))
     try:
         ctx["monitor"] = S.fetch_monitor()
         ctx["sources"]["上新监控"] = "%d 平台" % len(ctx["monitor"])
     except Exception as e:
         ctx["monitor"] = {}
         ctx["errors"].append("监控面板：%s" % e)
+
+    # 5.5) 官方热榜（找剧口径用；失败沿用缓存，绝不阻塞主流程）
+    try:
+        from . import hotlist as H
+        hl = H.fetch_hotlist(log=log)
+        ctx["hotlist"] = hl
+        # 热榜剧常常不在广场前几页（FlickReels 广场 8000+ 部），
+        # 按剧名在热榜来源剧场精确搜索补全元数据，否则拿不到集数/锁点/分成无法评分。
+        matched = _enrich_hotlist(plaza, hl, mcp, log=log)
+        hl["matched"] = matched
+        ctx["sources"]["官方热榜"] = "%d 部（广场命中 %d）%s" % (
+            len(hl.get("names") or []), matched, "（缓存）" if hl.get("degraded") else "")
+    except Exception as e:
+        ctx["hotlist"] = {"names": [], "errors": [str(e)[:80]]}
+        log("热榜抓取失败（不影响推荐）：%s" % str(e)[:100])
 
     # 6) 飞书四表（可选）
     ctx["feishu"] = {}
@@ -159,6 +191,45 @@ def build_context(mcp, feishu=None, log=print, prev_ctx: dict | None = None) -> 
     else:
         ctx["sources"]["飞书四表"] = "未配置（跳过）"
     return ctx
+
+
+def _enrich_hotlist(plaza: dict, hotlist: dict, mcp, log=print) -> int:
+    """把热榜剧名在对应剧场精确搜索补全进 plaza，返回补全条数。
+
+    热榜来自 FlickReels 官网等，但广场只拉了各剧场头部（600~2500 部），
+    热榜剧多数不在头部。按剧名 search_drama 精确匹配（n3 归一后全等）
+    补进 plaza，才能拿到集数/锁点/分成/简介参与评分。
+    """
+    from . import genre as G
+    names = (hotlist or {}).get("names") or []
+    if not names:
+        return 0
+    have = set()
+    for rows in plaza.values():
+        for r in rows:
+            k = G.n3(r.get("title") or "")
+            if k:
+                have.add(k)
+    target_apps = ["flickreels", "yourchannel_drama"]
+    added = 0
+    for nm in names[:40]:
+        k = G.n3(nm)
+        if not k or k in have:
+            continue
+        for app in target_apps:
+            try:
+                cands = mcp.search_drama(nm, app, page_size=10)
+            except Exception:
+                continue
+            hit = next((r for r in cands if G.n3(r.get("title")) == k), None)
+            if hit:
+                plaza.setdefault(app, []).append(hit)
+                have.add(k)
+                added += 1
+                break
+    if added:
+        log("热榜补全 %d 部到广场" % added)
+    return added
 
 
 # ---------------------------------------------------------------- 索引
@@ -426,9 +497,11 @@ def recommend(ctx, want_per_group: int = MAX_PER_GROUP) -> dict:
         "stats": stat,
         "dash": {
             "generated": dash.get("generated"),
+            "degraded": bool(dash.get("_degraded")),
             "yesterday": _totals(dash.get("yesterday")),
             "today": _totals(dash.get("today_data")),
             "team_generated": team.get("generated"),
+            "team_degraded": bool(team.get("_degraded")),
             "team_yesterday": _totals(team.get("yesterday")),
             "team_today": _totals(team.get("today_data")),
         },
