@@ -29,7 +29,7 @@ from core.mcp import DEFAULT_URL, Mcp, McpError
 from core.sources import Feishu
 
 APP_NAME = "北斗短剧素材推荐助手"
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 DEFAULT_PORT = 18765
 
 APP_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "BeidouReco")
@@ -87,6 +87,7 @@ class State:
         self.job = {"state": "idle", "log": [], "error": "", "started": 0}
         self.feishu_check = None      # 最近一次接入检测结果（内存）
         self.scout_last = None        # 最近一次找剧清单（内存，供人工评分回填）
+        self.scout_new_last = None    # 最近一次找新剧清单（内存，供人工评分回填/报告）
 
     def mcp(self, force_key: str = "") -> Mcp:
         key = force_key or self.cfg.get("api_key") or ""
@@ -238,6 +239,12 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(self._scout_grade(self._body()))
             elif p == "/api/scout-report":
                 self._json(self._scout_report())
+            elif p == "/api/scout-new":
+                self._json(self._scout_new(self._body()))
+            elif p == "/api/scout-new-grade":
+                self._json(self._scout_new_grade(self._body()))
+            elif p == "/api/scout-new-report":
+                self._json(self._scout_new_report())
             elif p == "/api/shutdown":
                 self._json({"ok": True, "msg": "程序正在退出"})
                 shutdown_and_exit()
@@ -399,6 +406,36 @@ class Handler(BaseHTTPRequestHandler):
             return {"ok": False, "error": "请先生成找剧清单"}
         return {"ok": True, "md": SC.report(S.scout_last)}
 
+    def _scout_new(self, body: dict) -> dict:
+        """找新剧（v1.6.0）：上线时间窗 + 出单交叉 + 题材×剧场矩阵 + 热榜。"""
+        if not S.ctx and not S.load_cache(24 * 3600):
+            return {"ok": False, "error": "请先拉取数据"}
+        if not (S.ctx.get("plaza") or {}):
+            return {"ok": False, "error": "剧目广场数据为空，请先重新拉取数据"}
+        from core import newdrama as ND
+        res = ND.find_new(S.ctx, body)
+        S.scout_new_last = res
+        return {"ok": True, **res}
+
+    def _scout_new_grade(self, body: dict) -> dict:
+        """找新剧人工回填：六判据 0-2 ×6，与找剧页共用解析/分级。"""
+        if not S.scout_new_last:
+            return {"ok": False, "error": "请先生成找新剧清单，再回填人工评分"}
+        scores, bad = SC.parse_manual_scores(body.get("text") or "")
+        if not scores:
+            return {"ok": False, "error": "没有解析到有效评分行。格式：每行「剧名 分 分 分 分 分 分」（6 个 0-2 整数）"
+                    + ("；非法行：%s" % "、".join(x[:30] for x in bad[:3]) if bad else "")}
+        n = SC.apply_manual(S.scout_new_last, scores)
+        return {"ok": True, "applied": n, "bad_lines": bad,
+                "rows": S.scout_new_last["rows"], "meta": S.scout_new_last["meta"]}
+
+    def _scout_new_report(self) -> dict:
+        """找新剧报告：按发布优先级口径（S≤3、曝光建议、双口径局限）。"""
+        if not S.scout_new_last:
+            return {"ok": False, "error": "请先生成找新剧清单"}
+        from core import newdrama as ND
+        return {"ok": True, "md": ND.report(S.scout_new_last)}
+
     def _export(self, body: dict) -> dict:
         rows = body.get("rows") or []
         cols = body.get("cols") or ["name", "group", "pub", "type", "tags",
@@ -497,6 +534,10 @@ def selftest() -> int:
         asg = reco.assign(S.ctx, ["The Mafia's Forced Bride", "The Elf Queen's Cursed Crown"])
         report["assign_rows"] = len(asg["rows"])
         report["assign_sample"] = asg["rows"][:2]
+        from core import newdrama as ND
+        newres = ND.find_new(S.ctx, {"days": 14})
+        report["new_rows"] = newres["meta"]["total"]
+        report["new_counts"] = newres["meta"]["counts"]
         report["ok"] = report["recommend_rows"] > 0 and report["assign_rows"] == 2
     except Exception as e:
         report["error"] = "%s: %s" % (type(e).__name__, e)
