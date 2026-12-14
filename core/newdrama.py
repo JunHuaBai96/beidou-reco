@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""找新剧引擎（v1.7.0，对齐 drama-release-priority v4.7.3）。
+"""找新剧引擎（v1.7.1，对齐 drama-release-priority v4.7.3）。
 
 独立于 scout.py 的「爆款切片」口径，按 drama-release-priority 最新口径做可自动化的预筛：
 
@@ -20,6 +20,9 @@
   数据做近 7 天 vs 前 7 天对比；只发现信号、不自动改分。
 - 低价值剧场：dramawave（RPM 0.01）/ moboreels（客单 $1.4）默认砍，可用开关关闭。
 - 官方热榜命中 +2 分并标 🔥，排序：等级 > 预评分 > 题材分 > 热榜 > 客单 > 推广 > 上线新。
+- 飞书「每日爆款剧单」（v1.7.1，skill 2026-12-14 更新：坐标内置、授权打通）：每日剧单主表
+  （NXNSbK2s…/tblRRpuSJYMYHPqE）里的剧名同样算热榜命中 +2（同一部不重复加），
+  变量发现报告追加「榜上 vs 榜下」近 7 天交叉；历史爆款剧单（drama_teardown）本地无目录仍如实标注缺失。
 - 台词层（55%）与 HSD 画面层（8%）需要本地视频 ASR/抽帧，工具只做元数据预筛，
   报告里明确写局限，人工判读后可用六判据回填重新分级。
 
@@ -206,6 +209,47 @@ def _themes(name: str, desc: str, tags: list) -> list:
     return hits
 
 
+# ---------------------------------------------------------------- 飞书每日爆款剧单（v1.7.1）
+def _fs_norm(s: str) -> str:
+    s = G.norm(s or "").replace("…", "...").replace("—", "-").replace("–", "-")
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _feishu_hot(ctx: dict) -> dict:
+    """飞书「每日爆款剧单」（每日剧单主表）→ 剧名匹配器。
+
+    skill 2026-12-14 更新后坐标已内置（base NXNSbK2s… / table tblRRpuSJYMYHPqE），
+    本工具的飞书四表本就包含该表，直接复用 ctx["feishu"]["daily"]。
+    剧名带 … 的是表格显示截断，用前缀匹配；模板占位行（剧名/----）过滤。
+    """
+    rows = ((ctx.get("feishu") or {}).get("daily")) or []
+    keys, prefixes, names = set(), [], []
+    for r in rows:
+        nm = str(r.get("剧名（热门版单）") or r.get("剧名") or "").strip()
+        if not nm or "----" in nm or nm.strip("—- ") in ("剧名", "剧场", "name", "title"):
+            continue
+        names.append(nm)
+        s = _fs_norm(nm)
+        if s.endswith("..."):
+            p = s[:-3].strip()
+            if p and p not in prefixes:
+                prefixes.append(p)
+        else:
+            k = G.n3(nm)
+            if k:
+                keys.add(k)
+    return {"total": len(names), "keys": keys, "prefixes": prefixes, "names": names}
+
+
+def _feishu_hit(name: str, fh: dict) -> bool:
+    if not fh or not (fh.get("keys") or fh.get("prefixes")):
+        return False
+    if G.n3(name) in (fh.get("keys") or ()):
+        return True
+    s = _fs_norm(name)
+    return any(s.startswith(p) for p in (fh.get("prefixes") or ()))
+
+
 def _l2(app: str, themes: list) -> tuple:
     """L2 变现分（matrix_v2）：题材 exp 前二和 / 剧场 exp 均值 ×100 → 饱和曲线。
 
@@ -317,10 +361,12 @@ def _discovery(ctx: dict, recent_days: int = DISC_DAYS) -> dict:
     """Step -1 变量发现：用 A组/B组 看板逐日数据做「近 N 天 vs 前 N 天」窗口对比。
 
     只发现信号、不自动改分（v4.6 纪律：连续 3 天同向 + 样本够 + 人工确认才回写权重）。
-    飞书每日剧单、历史爆款剧单本地没有，如实标注缺失，不编造。
+    飞书每日剧单已接入（skill 12-14 更新坐标内置）：追加榜上/榜下交叉；
+    历史爆款剧单（drama_teardown）本地无目录，如实标注缺失，不编造。
     """
     out = {"available": False, "recent_days": recent_days, "windows": {},
-           "totals": {}, "themes": [], "notes": []}
+           "totals": {}, "themes": [], "hot_cross": {"available": False, "source": "飞书每日剧单"},
+           "notes": []}
     rows = []
     for key, label in (("dashboard", "A组"), ("team_dashboard", "B组")):
         dash = ctx.get(key) or {}
@@ -337,7 +383,7 @@ def _discovery(ctx: dict, recent_days: int = DISC_DAYS) -> dict:
                 rows.append((ds, _int(x.get("order_count")),
                              float(x.get("sum_order_amount") or 0),
                              float(x.get("sum_share_amount") or 0),
-                             _int(x.get("click_count")), _themes(nm, "", [])))
+                             _int(x.get("click_count")), _themes(nm, "", []), nm))
     if not rows:
         out["notes"].append("看板逐日数据缺失，本次未做变量发现")
         return out
@@ -352,7 +398,7 @@ def _discovery(ctx: dict, recent_days: int = DISC_DAYS) -> dict:
 
     def agg(pred):
         o = {"orders": 0, "amount": 0.0, "share": 0.0, "clicks": 0, "themes": {}}
-        for ds, orders, amt, share, clicks, ths in rows:
+        for ds, orders, amt, share, clicks, ths, _nm in rows:
             if not pred(ds):
                 continue
             o["orders"] += orders
@@ -389,6 +435,36 @@ def _discovery(ctx: dict, recent_days: int = DISC_DAYS) -> dict:
                            "recent_orders": rn, "prev_orders": pn})
     movers.sort(key=lambda x: -x["mult"])
     out["themes"] = movers[:12]
+
+    # 榜上/榜下交叉（skill v4.6.1 / 12-14 更新：飞书每日剧单坐标内置后直接接入）
+    fh = _feishu_hot(ctx)
+    if fh.get("total"):
+        units = {}
+        for ds, orders, amt, share, clicks, _ths, nm in rows:
+            if not (rec_from <= ds <= dates[-1]) or not nm:
+                continue
+            u = units.setdefault(nm, {"orders": 0, "amount": 0.0, "share": 0.0, "clicks": 0})
+            u["orders"] += orders
+            u["amount"] += amt
+            u["share"] += share
+            u["clicks"] += clicks
+
+        def _stat(us):
+            n = len(us)
+            o = sum(u["orders"] for u in us)
+            a = sum(u["amount"] for u in us)
+            c = sum(u["clicks"] for u in us)
+            s = sum(u["share"] for u in us)
+            return {"n": n, "orders": o, "amount": round(a, 2),
+                    "orders_per": round(o / n, 2) if n else 0,
+                    "aov": round(a / o, 2) if o else 0,
+                    "rpc": round(s / c, 4) if c else 0,
+                    "amount_per": round(a / n, 2) if n else 0}
+
+        on = [u for nm, u in units.items() if _feishu_hit(nm, fh)]
+        off = [u for nm, u in units.items() if not _feishu_hit(nm, fh)]
+        out["hot_cross"] = {"available": True, "source": "飞书每日剧单",
+                            "hotlist_n": fh["total"], "on": _stat(on), "off": _stat(off)}
     return out
 
 
@@ -411,6 +487,7 @@ def find_new(ctx: dict, params: dict | None = None) -> dict:
     from . import hotlist as H
     hkeys = H.hot_keys(ctx.get("hotlist"))
     hl = ctx.get("hotlist") or {}
+    fh = _feishu_hot(ctx)
     meta = {
         "days": days, "only_english": only_en, "exclude_ordered": exclude_ordered,
         "reborn_veto": reborn_veto, "low_value_out": low_value_out,
@@ -418,6 +495,8 @@ def find_new(ctx: dict, params: dict | None = None) -> dict:
         "theaters": {}, "errors": list(ctx.get("errors") or []),
         "hotlist_count": len(hkeys), "hotlist_generated": hl.get("generated"),
         "hotlist_degraded": bool(hl.get("degraded")),
+        "feishu_hot_total": fh.get("total") or 0, "feishu_hot_count": 0,
+        "feishu_hot_source": "飞书每日爆款剧单（每日剧单主表 tblRRpuSJYMYHPqE）",
         "dropped_lang": 0, "dropped_nodate": 0, "dropped_old": 0,
         "dropped_future": 0, "dropped_low_value": 0, "dropped_theater": 0,
         "dup_merged": 0, "excluded": [], "republish": [], "reborn_vetoed": [],
@@ -513,7 +592,10 @@ def find_new(ctx: dict, params: dict | None = None) -> dict:
         themes = _themes(name, desc, tags)
         themes_sorted = sorted(themes, key=lambda t: -_tval(app, t))
         l2, l2_raw, l2_rel = _l2(app, themes)
-        hot = G.n3(name) in hkeys
+        hot_off = G.n3(name) in hkeys
+        hot_fs = _feishu_hit(name, fh)
+        hot = hot_off or hot_fs
+        hot_src = [x for x, ok in (("官方热榜", hot_off), ("飞书剧单", hot_fs)) if ok]
 
         # 重生（v4.5.1）：只做风险标注，不在 L0 剔除；旧口径开关保持可选（默认关）
         mt = REBORN_RE.search(name)
@@ -539,7 +621,7 @@ def find_new(ctx: dict, params: dict | None = None) -> dict:
         pts, notes = 0.0, []
         if hot:
             pts += 2.0
-            notes.append("🔥官方热榜 +2")
+            notes.append("🔥%s +2" % "+".join(hot_src))
         p_pts, p_note = SC._PLATFORM_PTS.get(app, (1.0, "平台客单未标定"))
         pts += p_pts
         notes.append("平台 %s" % p_note)
@@ -595,7 +677,7 @@ def find_new(ctx: dict, params: dict | None = None) -> dict:
             "tags": tags, "themes": [THEME_CN.get(t, t) for t in themes_sorted[:4]],
             "l2": l2, "l2_raw": l2_raw, "l2_rel": l2_rel,
             "rpm_ref": THEATER_RPM.get(app), "rpc": SC.RPC_ANCHOR.get(app),
-            "hot": hot, "bl": bl, "reborn_flag": bool(reborn_ev),
+            "hot": hot, "hot_src": hot_src, "bl": bl, "reborn_flag": bool(reborn_ev),
             "reborn_evidence": reborn_ev,
             "fresh": fresh_val, "fresh_theme": THEME_CN.get(fresh_theme, fresh_theme) if fresh_theme else "",
             "ep": ep or None, "lock": lock, "share": share, "promoter": pro or None,
@@ -609,6 +691,7 @@ def find_new(ctx: dict, params: dict | None = None) -> dict:
         rows.append(row)
 
     # 4) 排序 + 最低等级过滤
+    meta["feishu_hot_count"] = sum(1 for x in rows if "飞书剧单" in (x.get("hot_src") or []))
     rows.sort(key=_sort_key)
     if min_grade in ("S", "A", "B+"):
         allow = {"S": ["S"], "A": ["S", "A"], "B+": ["S", "A", "B+"]}[min_grade]
@@ -702,9 +785,21 @@ def _discovery_md(m: dict) -> list:
                                                  x["prev_orders"], x["recent_orders"]) for x in dn)))
         if not up and not dn:
             L.append("- 题材份额无显著漂移（样本 ≥ %d 单的题材里没有倍数 ≥1.2 或 ≤0.8）。" % DISC_MIN_ORDERS)
+    hc = d.get("hot_cross") or {}
+    if hc.get("available"):
+        on, off = hc.get("on") or {}, hc.get("off") or {}
+        L.append("- 飞书每日爆款剧单交叉（近 %s 天出单剧名 vs 剧单 %d 个剧名）：榜上 %d 部 / %d 单 / $%s"
+                 "（部均 %s 单，客单 $%s，RPC %s）；榜下 %d 部 / %d 单 / $%s（部均 %s 单，客单 $%s，RPC %s）。" % (
+                     d.get("recent_days") or DISC_DAYS, hc.get("hotlist_n") or 0,
+                     on.get("n", 0), on.get("orders", 0), on.get("amount", 0),
+                     on.get("orders_per", 0), on.get("aov", 0), on.get("rpc", 0),
+                     off.get("n", 0), off.get("orders", 0), off.get("amount", 0),
+                     off.get("orders_per", 0), off.get("aov", 0), off.get("rpc", 0)))
+    else:
+        L.append("- 数据缺口：飞书每日剧单未接入（飞书未配置或拉取失败），本次不做榜上/榜下交叉。")
     L.append("- 固定因素核对：题材×剧场矩阵（20 剧场 × 15 题材）、平台客单价分层、"
              "NetShort 单独 S 线（等效 78）、重生仅标注不否决 —— 与 v4.7.3 一致，本期无推翻性新证据。")
-    L.append("- 数据缺口：飞书每日剧单、历史爆款剧单本地未接入，本次不做榜上/榜下交叉与历史验证。")
+    L.append("- 数据缺口：历史爆款剧单（drama_teardown 316 部）本地无目录，本次不做历史验证。")
     L.append("")
     L.append("【自更新决定】")
     L.append("- 沿用：drama-release-priority v4.7.3 口径与四层权重（L3b 55% / L2 25% / L1 12% / HSD 8%）、"
@@ -716,6 +811,14 @@ def _discovery_md(m: dict) -> list:
                 "、".join("%s %.2fx" % (THEME_CN.get(x["theme"], x["theme"]), x["mult"]) for x in ms)))
         else:
             L.append("- 本期选材倾向：无显著升温题材，按 v4.7.3 原有口径排序。")
+    hc = d.get("hot_cross") or {}
+    if hc.get("available"):
+        on, off = hc.get("on") or {}, hc.get("off") or {}
+        L.append("- 飞书每日剧单（选品池参照）：热榜命中 +2 与官方热榜同口径（同一部只加一次）；"
+                 "本窗榜上 %d 部部均 %s 单 vs 榜下 %d 部部均 %s 单，仅作观察，不调整权重。"
+                 % (on.get("n", 0), on.get("orders_per", 0), off.get("n", 0), off.get("orders_per", 0)))
+    else:
+        L.append("- 飞书每日剧单未接入，本次无榜上/榜下参考。")
     L.append("- 待观察（不自动改分）：变量需连续 3 天同向 + 样本够 + 人工确认后才回写权重，"
              "本次不调整任何打分参数。")
     L.append("")
@@ -733,7 +836,7 @@ def report(res: dict) -> str:
     L.append("口径：drama-release-priority v4.7.3 · 新剧 = 上线 %s 天内且与出单库无交叉；"
              "题材×剧场矩阵 matrix_v2（20 剧场 × 15 题材）；"
              "l2_rel = 命中题材 exp 前二和 ÷ 剧场题材 exp 均值 ×100，饱和曲线 100×(1−e^(−l2_rel/200))；"
-             "官方热榜命中 +2。" % (m.get("days") or 14))
+             "热榜命中 +2（官方热榜 + 飞书每日爆款剧单，同一部只加一次）。" % (m.get("days") or 14))
     L.append("分级：元数据预评分 ≥8=S / 6-7=A / 4-5=B+ / <4=放弃；"
              "NetShort 单独 S 线 %.1f（v4.7.3 等效 72→78），未达 S 记 A 按「非 S 弃用」不发布；"
              "重生仅风险标注、正常参排（v4.5.1）。" % NETSHORT_S_LINE)
@@ -757,6 +860,9 @@ def report(res: dict) -> str:
     L.append("- 官方热榜：%d 部（生成 %s%s）"
              % (m.get("hotlist_count") or 0, m.get("hotlist_generated") or "—",
                 "，沿用缓存" if m.get("hotlist_degraded") else ""))
+    L.append("- 飞书每日爆款剧单：%d 个剧名（每日剧单主表），本次新剧命中 %d 部（命中同样 +2，与官方热榜叠加不重复计分）%s"
+             % (m.get("feishu_hot_total") or 0, m.get("feishu_hot_count") or 0,
+                "" if (m.get("feishu_hot_total") or 0) else "；未接入（飞书未配置或拉取失败）"))
     L.append("")
     L.append("## 二、复投清单（已出单 → 直接复投，不参与新剧评选）")
     L.append("")
@@ -827,6 +933,7 @@ def report(res: dict) -> str:
     L.append("- 题材分最高 ≠ 能剪出料：画面 HSD 与台词钩子需人工判读正片（工具只做元数据预筛）。")
     L.append("- 广场的上线时间可能因平台重新上架被重置；未来日期按 -1 天容差纳入，异常请人工复核。")
     L.append("- 题材新鲜度为看板逐日订单「首现日」口径近似（first_day），只作观察。")
+    L.append("- 飞书每日爆款剧单是全市场选品池参照：命中只作热榜 +2 参考，不替代本地出单验证；历史爆款剧单本地未接入。")
     L.append("")
     return "\n".join(L)
 
