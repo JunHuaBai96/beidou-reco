@@ -1,0 +1,1834 @@
+{
+ "stardusttv": {
+  "Billionaire": {
+   "mean": 172.6,
+   "win": 0.206,
+   "exp": 78.3,
+   "n": 34,
+   "orders": 111,
+   "money": 5868.4
+  },
+  "Poverty": {
+   "mean": 145.1,
+   "win": 0.2,
+   "exp": 64.9,
+   "n": 5,
+   "orders": 12,
+   "money": 725.5
+  },
+  "Family": {
+   "mean": 104.9,
+   "win": 0.222,
+   "exp": 49.5,
+   "n": 9,
+   "orders": 13,
+   "money": 944.3
+  },
+  "Baby": {
+   "mean": 81.2,
+   "win": 0.167,
+   "exp": 33.1,
+   "n": 18,
+   "orders": 32,
+   "money": 1461.6
+  },
+  "Mafia": {
+   "mean": 71.4,
+   "win": 0.174,
+   "exp": 29.8,
+   "n": 23,
+   "orders": 31,
+   "money": 1642.6
+  },
+  "_未识别": {
+   "mean": 94.8,
+   "win": 0.074,
+   "exp": 25.7,
+   "n": 95,
+   "orders": 133,
+   "money": 9003.9
+  },
+  "Wolf": {
+   "mean": 38.4,
+   "win": 0.091,
+   "exp": 11.6,
+   "n": 22,
+   "orders": 11,
+   "money": 845.7
+  },
+  "Marriage": {
+   "mean": 23.9,
+   "win": 0.091,
+   "exp": 7.2,
+   "n": 33,
+   "orders": 16,
+   "money": 788.4
+  },
+  "Royal": {
+   "mean": 19.7,
+   "win": 0.071,
+   "exp": 5.3,
+   "n": 56,
+   "orders": 17,
+   "money": 1101.6
+  },
+  "Supernatural": {
+   "mean": 9.7,
+   "win": 0.118,
+   "exp": 3.3,
+   "n": 17,
+   "orders": 3,
+   "money": 165.4
+  },
+  "Divorce": {
+   "mean": 7.8,
+   "win": 0.143,
+   "exp": 2.9,
+   "n": 7,
+   "orders": 1,
+   "money": 54.5
+  },
+  "Secret": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 12,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Revenge": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 6,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Youth": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 5,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Captive": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 4,
+   "orders": 0,
+   "money": 0.0
+  }
+ },
+ "shortmax": {
+  "Secret": {
+   "mean": 70.0,
+   "win": 0.048,
+   "exp": 15.3,
+   "n": 21,
+   "orders": 21,
+   "money": 1471.0
+  },
+  "Poverty": {
+   "mean": 32.2,
+   "win": 0.125,
+   "exp": 11.4,
+   "n": 8,
+   "orders": 3,
+   "money": 257.4
+  },
+  "Revenge": {
+   "mean": 37.0,
+   "win": 0.091,
+   "exp": 11.2,
+   "n": 11,
+   "orders": 7,
+   "money": 407.3
+  },
+  "Baby": {
+   "mean": 43.5,
+   "win": 0.062,
+   "exp": 10.9,
+   "n": 48,
+   "orders": 27,
+   "money": 2085.8
+  },
+  "Wolf": {
+   "mean": 33.7,
+   "win": 0.083,
+   "exp": 9.7,
+   "n": 24,
+   "orders": 6,
+   "money": 809.4
+  },
+  "Royal": {
+   "mean": 24.2,
+   "win": 0.041,
+   "exp": 4.9,
+   "n": 74,
+   "orders": 25,
+   "money": 1792.4
+  },
+  "_未识别": {
+   "mean": 15.1,
+   "win": 0.05,
+   "exp": 3.4,
+   "n": 161,
+   "orders": 43,
+   "money": 2425.5
+  },
+  "Billionaire": {
+   "mean": 15.1,
+   "win": 0.048,
+   "exp": 3.3,
+   "n": 42,
+   "orders": 10,
+   "money": 633.3
+  },
+  "Divorce": {
+   "mean": 11.9,
+   "win": 0.053,
+   "exp": 2.7,
+   "n": 19,
+   "orders": 3,
+   "money": 225.5
+  },
+  "Marriage": {
+   "mean": 11.4,
+   "win": 0.041,
+   "exp": 2.3,
+   "n": 73,
+   "orders": 13,
+   "money": 828.9
+  },
+  "Family": {
+   "mean": 10.8,
+   "win": 0.031,
+   "exp": 1.9,
+   "n": 32,
+   "orders": 7,
+   "money": 346.0
+  },
+  "Mafia": {
+   "mean": 0.9,
+   "win": 0.013,
+   "exp": 0.1,
+   "n": 76,
+   "orders": 1,
+   "money": 69.1
+  },
+  "Youth": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 6,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Supernatural": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 23,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Captive": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 1,
+   "orders": 0,
+   "money": 0.0
+  }
+ },
+ "goodshort": {
+  "Supernatural": {
+   "mean": 31.7,
+   "win": 0.048,
+   "exp": 6.9,
+   "n": 21,
+   "orders": 20,
+   "money": 665.4
+  },
+  "Baby": {
+   "mean": 23.8,
+   "win": 0.074,
+   "exp": 6.5,
+   "n": 54,
+   "orders": 31,
+   "money": 1285.6
+  },
+  "Family": {
+   "mean": 13.9,
+   "win": 0.118,
+   "exp": 4.8,
+   "n": 17,
+   "orders": 5,
+   "money": 235.5
+  },
+  "Mafia": {
+   "mean": 12.8,
+   "win": 0.089,
+   "exp": 3.8,
+   "n": 56,
+   "orders": 21,
+   "money": 718.6
+  },
+  "_未识别": {
+   "mean": 11.7,
+   "win": 0.057,
+   "exp": 2.8,
+   "n": 141,
+   "orders": 37,
+   "money": 1646.8
+  },
+  "Marriage": {
+   "mean": 4.2,
+   "win": 0.031,
+   "exp": 0.7,
+   "n": 64,
+   "orders": 4,
+   "money": 266.1
+  },
+  "Royal": {
+   "mean": 4.0,
+   "win": 0.032,
+   "exp": 0.7,
+   "n": 63,
+   "orders": 5,
+   "money": 253.2
+  },
+  "Divorce": {
+   "mean": 2.0,
+   "win": 0.062,
+   "exp": 0.5,
+   "n": 16,
+   "orders": 8,
+   "money": 32.1
+  },
+  "Billionaire": {
+   "mean": 3.1,
+   "win": 0.024,
+   "exp": 0.5,
+   "n": 42,
+   "orders": 3,
+   "money": 130.1
+  },
+  "Wolf": {
+   "mean": 3.3,
+   "win": 0.025,
+   "exp": 0.5,
+   "n": 40,
+   "orders": 3,
+   "money": 130.1
+  },
+  "Captive": {
+   "mean": 0.6,
+   "win": 0.062,
+   "exp": 0.1,
+   "n": 16,
+   "orders": 2,
+   "money": 9.1
+  },
+  "Secret": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 23,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Youth": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 8,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Poverty": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 8,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Revenge": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 4,
+   "orders": 0,
+   "money": 0.0
+  }
+ },
+ "reelshort": {
+  "Youth": {
+   "mean": 28.7,
+   "win": 0.067,
+   "exp": 7.4,
+   "n": 30,
+   "orders": 16,
+   "money": 861.4
+  },
+  "Wolf": {
+   "mean": 11.6,
+   "win": 0.071,
+   "exp": 3.1,
+   "n": 98,
+   "orders": 27,
+   "money": 1140.4
+  },
+  "_未识别": {
+   "mean": 15.7,
+   "win": 0.028,
+   "exp": 2.6,
+   "n": 286,
+   "orders": 108,
+   "money": 4496.3
+  },
+  "Mafia": {
+   "mean": 8.6,
+   "win": 0.04,
+   "exp": 1.7,
+   "n": 75,
+   "orders": 17,
+   "money": 647.8
+  },
+  "Royal": {
+   "mean": 7.1,
+   "win": 0.03,
+   "exp": 1.2,
+   "n": 169,
+   "orders": 26,
+   "money": 1194.7
+  },
+  "Baby": {
+   "mean": 6.1,
+   "win": 0.039,
+   "exp": 1.2,
+   "n": 76,
+   "orders": 17,
+   "money": 463.7
+  },
+  "Marriage": {
+   "mean": 4.0,
+   "win": 0.029,
+   "exp": 0.7,
+   "n": 137,
+   "orders": 14,
+   "money": 543.0
+  },
+  "Captive": {
+   "mean": 2.9,
+   "win": 0.053,
+   "exp": 0.7,
+   "n": 19,
+   "orders": 3,
+   "money": 54.4
+  },
+  "Divorce": {
+   "mean": 2.1,
+   "win": 0.023,
+   "exp": 0.3,
+   "n": 44,
+   "orders": 3,
+   "money": 93.5
+  },
+  "Billionaire": {
+   "mean": 1.7,
+   "win": 0.013,
+   "exp": 0.2,
+   "n": 76,
+   "orders": 2,
+   "money": 130.9
+  },
+  "Revenge": {
+   "mean": 0.4,
+   "win": 0.056,
+   "exp": 0.1,
+   "n": 18,
+   "orders": 1,
+   "money": 7.0
+  },
+  "Secret": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 31,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Supernatural": {
+   "mean": 0.1,
+   "win": 0.02,
+   "exp": 0.0,
+   "n": 50,
+   "orders": 1,
+   "money": 7.0
+  },
+  "Poverty": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 18,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Family": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 34,
+   "orders": 0,
+   "money": 0.0
+  }
+ },
+ "flickreels": {
+  "Wolf": {
+   "mean": 611.2,
+   "win": 0.167,
+   "exp": 249.5,
+   "n": 12,
+   "orders": 143,
+   "money": 7334.2
+  },
+  "Billionaire": {
+   "mean": 506.9,
+   "win": 0.179,
+   "exp": 214.2,
+   "n": 28,
+   "orders": 269,
+   "money": 14192.4
+  },
+  "Divorce": {
+   "mean": 411.9,
+   "win": 0.167,
+   "exp": 168.2,
+   "n": 12,
+   "orders": 90,
+   "money": 4942.9
+  },
+  "Baby": {
+   "mean": 294.8,
+   "win": 0.194,
+   "exp": 130.0,
+   "n": 36,
+   "orders": 190,
+   "money": 10613.1
+  },
+  "Royal": {
+   "mean": 236.6,
+   "win": 0.167,
+   "exp": 96.6,
+   "n": 42,
+   "orders": 183,
+   "money": 9935.8
+  },
+  "Mafia": {
+   "mean": 153.6,
+   "win": 0.25,
+   "exp": 76.8,
+   "n": 36,
+   "orders": 75,
+   "money": 5529.8
+  },
+  "Secret": {
+   "mean": 182.5,
+   "win": 0.176,
+   "exp": 76.7,
+   "n": 17,
+   "orders": 48,
+   "money": 3102.5
+  },
+  "Family": {
+   "mean": 127.5,
+   "win": 0.333,
+   "exp": 73.6,
+   "n": 18,
+   "orders": 43,
+   "money": 2294.4
+  },
+  "Marriage": {
+   "mean": 196.9,
+   "win": 0.114,
+   "exp": 66.6,
+   "n": 35,
+   "orders": 137,
+   "money": 6890.8
+  },
+  "Youth": {
+   "mean": 112.5,
+   "win": 0.333,
+   "exp": 64.9,
+   "n": 6,
+   "orders": 16,
+   "money": 674.7
+  },
+  "Captive": {
+   "mean": 72.7,
+   "win": 0.071,
+   "exp": 19.4,
+   "n": 14,
+   "orders": 14,
+   "money": 1017.2
+  },
+  "_未识别": {
+   "mean": 28.4,
+   "win": 0.108,
+   "exp": 9.3,
+   "n": 74,
+   "orders": 35,
+   "money": 2099.5
+  },
+  "Revenge": {
+   "mean": 11.0,
+   "win": 0.125,
+   "exp": 3.9,
+   "n": 8,
+   "orders": 2,
+   "money": 88.1
+  },
+  "Supernatural": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 11,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Poverty": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 5,
+   "orders": 0,
+   "money": 0.0
+  }
+ },
+ "moboreels": {
+  "Family": {
+   "mean": 41.2,
+   "win": 0.286,
+   "exp": 22.0,
+   "n": 7,
+   "orders": 183,
+   "money": 288.1
+  },
+  "Royal": {
+   "mean": 28.1,
+   "win": 0.222,
+   "exp": 13.3,
+   "n": 18,
+   "orders": 279,
+   "money": 506.5
+  },
+  "Baby": {
+   "mean": 17.8,
+   "win": 0.235,
+   "exp": 8.6,
+   "n": 17,
+   "orders": 210,
+   "money": 301.8
+  },
+  "Wolf": {
+   "mean": 1.0,
+   "win": 0.25,
+   "exp": 0.5,
+   "n": 12,
+   "orders": 26,
+   "money": 11.6
+  },
+  "_未识别": {
+   "mean": 0.4,
+   "win": 0.281,
+   "exp": 0.2,
+   "n": 89,
+   "orders": 92,
+   "money": 34.3
+  },
+  "Secret": {
+   "mean": 0.4,
+   "win": 0.167,
+   "exp": 0.1,
+   "n": 6,
+   "orders": 10,
+   "money": 2.1
+  },
+  "Divorce": {
+   "mean": 0.2,
+   "win": 0.429,
+   "exp": 0.1,
+   "n": 7,
+   "orders": 5,
+   "money": 1.2
+  },
+  "Youth": {
+   "mean": 0.1,
+   "win": 0.667,
+   "exp": 0.1,
+   "n": 3,
+   "orders": 4,
+   "money": 0.3
+  },
+  "Revenge": {
+   "mean": 0.0,
+   "win": 0.143,
+   "exp": 0.0,
+   "n": 7,
+   "orders": 1,
+   "money": 0.1
+  },
+  "Billionaire": {
+   "mean": 0.0,
+   "win": 0.053,
+   "exp": 0.0,
+   "n": 19,
+   "orders": 1,
+   "money": 0.0
+  },
+  "Marriage": {
+   "mean": 0.1,
+   "win": 0.148,
+   "exp": 0.0,
+   "n": 27,
+   "orders": 7,
+   "money": 1.5
+  },
+  "Supernatural": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 5,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Captive": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 5,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Mafia": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 3,
+   "orders": 0,
+   "money": 0.0
+  }
+ },
+ "dreameshort": {
+  "Baby": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 2,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Secret": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 1,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Family": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 1,
+   "orders": 0,
+   "money": 0.0
+  },
+  "_未识别": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 2,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Billionaire": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 1,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Mafia": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 1,
+   "orders": 0,
+   "money": 0.0
+  }
+ },
+ "dramabox": {
+  "Revenge": {
+   "mean": 47.8,
+   "win": 0.111,
+   "exp": 15.9,
+   "n": 9,
+   "orders": 11,
+   "money": 430.0
+  },
+  "_未识别": {
+   "mean": 41.3,
+   "win": 0.071,
+   "exp": 11.0,
+   "n": 140,
+   "orders": 94,
+   "money": 5787.9
+  },
+  "Royal": {
+   "mean": 23.5,
+   "win": 0.026,
+   "exp": 3.8,
+   "n": 114,
+   "orders": 37,
+   "money": 2682.0
+  },
+  "Youth": {
+   "mean": 8.0,
+   "win": 0.05,
+   "exp": 1.8,
+   "n": 20,
+   "orders": 5,
+   "money": 159.1
+  },
+  "Secret": {
+   "mean": 3.0,
+   "win": 0.043,
+   "exp": 0.6,
+   "n": 23,
+   "orders": 1,
+   "money": 68.9
+  },
+  "Baby": {
+   "mean": 2.1,
+   "win": 0.048,
+   "exp": 0.5,
+   "n": 42,
+   "orders": 2,
+   "money": 90.1
+  },
+  "Family": {
+   "mean": 0.7,
+   "win": 0.033,
+   "exp": 0.1,
+   "n": 30,
+   "orders": 1,
+   "money": 20.2
+  },
+  "Divorce": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 30,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Marriage": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 91,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Billionaire": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 58,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Supernatural": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 27,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Wolf": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 46,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Captive": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 17,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Mafia": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 37,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Poverty": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 9,
+   "orders": 0,
+   "money": 0.0
+  }
+ },
+ "playlet": {
+  "Marriage": {
+   "mean": 639.9,
+   "win": 0.5,
+   "exp": 452.5,
+   "n": 2,
+   "orders": 17,
+   "money": 1279.7
+  },
+  "Poverty": {
+   "mean": 307.0,
+   "win": 1.0,
+   "exp": 307.0,
+   "n": 1,
+   "orders": 3,
+   "money": 307.0
+  },
+  "_未识别": {
+   "mean": 539.2,
+   "win": 0.25,
+   "exp": 269.6,
+   "n": 8,
+   "orders": 74,
+   "money": 4313.3
+  },
+  "Royal": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 2,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Revenge": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 1,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Wolf": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 1,
+   "orders": 0,
+   "money": 0.0
+  }
+ },
+ "kalostv": {
+  "Royal": {
+   "mean": 72.9,
+   "win": 0.034,
+   "exp": 13.4,
+   "n": 59,
+   "orders": 47,
+   "money": 4299.8
+  },
+  "_未识别": {
+   "mean": 64.4,
+   "win": 0.038,
+   "exp": 12.6,
+   "n": 209,
+   "orders": 171,
+   "money": 13455.0
+  },
+  "Baby": {
+   "mean": 23.9,
+   "win": 0.026,
+   "exp": 3.8,
+   "n": 39,
+   "orders": 9,
+   "money": 932.7
+  },
+  "Billionaire": {
+   "mean": 24.3,
+   "win": 0.013,
+   "exp": 2.8,
+   "n": 76,
+   "orders": 22,
+   "money": 1846.9
+  },
+  "Secret": {
+   "mean": 2.2,
+   "win": 0.027,
+   "exp": 0.4,
+   "n": 37,
+   "orders": 1,
+   "money": 83.1
+  },
+  "Wolf": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 38,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Mafia": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 22,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Poverty": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 10,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Marriage": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 84,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Divorce": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 14,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Family": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 21,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Revenge": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 19,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Captive": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 10,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Supernatural": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 18,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Youth": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 13,
+   "orders": 0,
+   "money": 0.0
+  }
+ },
+ "flareflow": {
+  "Wolf": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 5,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Royal": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 4,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Marriage": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 2,
+   "orders": 0,
+   "money": 0.0
+  },
+  "_未识别": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 6,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Billionaire": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 4,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Divorce": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 1,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Baby": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 6,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Family": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 3,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Mafia": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 2,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Supernatural": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 2,
+   "orders": 0,
+   "money": 0.0
+  }
+ },
+ "sereal": {
+  "_未识别": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 33,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Royal": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 13,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Secret": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 6,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Captive": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 4,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Wolf": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 11,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Mafia": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 4,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Baby": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 6,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Marriage": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 12,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Supernatural": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 2,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Billionaire": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 8,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Revenge": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 4,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Family": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 2,
+   "orders": 0,
+   "money": 0.0
+  }
+ },
+ "topshort": {
+  "Baby": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 1,
+   "orders": 0,
+   "money": 0.0
+  }
+ },
+ "yourchannel": {
+  "Captive": {
+   "mean": 278.7,
+   "win": 0.115,
+   "exp": 94.7,
+   "n": 52,
+   "orders": 180,
+   "money": 14491.1
+  },
+  "Mafia": {
+   "mean": 240.4,
+   "win": 0.136,
+   "exp": 88.6,
+   "n": 81,
+   "orders": 281,
+   "money": 19471.3
+  },
+  "Youth": {
+   "mean": 188.9,
+   "win": 0.214,
+   "exp": 87.4,
+   "n": 28,
+   "orders": 71,
+   "money": 5288.5
+  },
+  "Royal": {
+   "mean": 195.5,
+   "win": 0.119,
+   "exp": 67.4,
+   "n": 185,
+   "orders": 462,
+   "money": 36168.0
+  },
+  "Revenge": {
+   "mean": 125.9,
+   "win": 0.207,
+   "exp": 57.3,
+   "n": 29,
+   "orders": 63,
+   "money": 3651.3
+  },
+  "Poverty": {
+   "mean": 123.6,
+   "win": 0.074,
+   "exp": 33.6,
+   "n": 27,
+   "orders": 64,
+   "money": 3336.6
+  },
+  "Marriage": {
+   "mean": 86.0,
+   "win": 0.106,
+   "exp": 27.9,
+   "n": 180,
+   "orders": 213,
+   "money": 15481.7
+  },
+  "Secret": {
+   "mean": 46.1,
+   "win": 0.162,
+   "exp": 18.5,
+   "n": 99,
+   "orders": 73,
+   "money": 4559.4
+  },
+  "_未识别": {
+   "mean": 54.8,
+   "win": 0.105,
+   "exp": 17.8,
+   "n": 351,
+   "orders": 322,
+   "money": 19238.0
+  },
+  "Wolf": {
+   "mean": 48.5,
+   "win": 0.13,
+   "exp": 17.5,
+   "n": 100,
+   "orders": 62,
+   "money": 4852.8
+  },
+  "Divorce": {
+   "mean": 48.7,
+   "win": 0.091,
+   "exp": 14.7,
+   "n": 22,
+   "orders": 8,
+   "money": 1070.9
+  },
+  "Baby": {
+   "mean": 42.3,
+   "win": 0.088,
+   "exp": 12.6,
+   "n": 113,
+   "orders": 85,
+   "money": 4780.8
+  },
+  "Billionaire": {
+   "mean": 28.0,
+   "win": 0.086,
+   "exp": 8.2,
+   "n": 210,
+   "orders": 85,
+   "money": 5881.9
+  },
+  "Family": {
+   "mean": 16.7,
+   "win": 0.073,
+   "exp": 4.5,
+   "n": 55,
+   "orders": 16,
+   "money": 916.0
+  },
+  "Supernatural": {
+   "mean": 1.5,
+   "win": 0.031,
+   "exp": 0.3,
+   "n": 64,
+   "orders": 3,
+   "money": 96.4
+  }
+ },
+ "netshort": {
+  "Revenge": {
+   "mean": 439.0,
+   "win": 0.1,
+   "exp": 138.8,
+   "n": 30,
+   "orders": 292,
+   "money": 13169.2
+  },
+  "Secret": {
+   "mean": 149.5,
+   "win": 0.163,
+   "exp": 60.3,
+   "n": 43,
+   "orders": 249,
+   "money": 6430.2
+  },
+  "Royal": {
+   "mean": 132.2,
+   "win": 0.126,
+   "exp": 46.9,
+   "n": 159,
+   "orders": 877,
+   "money": 21021.0
+  },
+  "Captive": {
+   "mean": 69.8,
+   "win": 0.217,
+   "exp": 32.5,
+   "n": 23,
+   "orders": 164,
+   "money": 1605.0
+  },
+  "Baby": {
+   "mean": 138.4,
+   "win": 0.047,
+   "exp": 30.0,
+   "n": 85,
+   "orders": 400,
+   "money": 11766.9
+  },
+  "Marriage": {
+   "mean": 54.1,
+   "win": 0.055,
+   "exp": 12.7,
+   "n": 109,
+   "orders": 236,
+   "money": 5893.5
+  },
+  "Family": {
+   "mean": 38.9,
+   "win": 0.059,
+   "exp": 9.4,
+   "n": 51,
+   "orders": 35,
+   "money": 1983.3
+  },
+  "_未识别": {
+   "mean": 30.6,
+   "win": 0.079,
+   "exp": 8.6,
+   "n": 242,
+   "orders": 763,
+   "money": 7413.4
+  },
+  "Youth": {
+   "mean": 24.2,
+   "win": 0.083,
+   "exp": 7.0,
+   "n": 24,
+   "orders": 14,
+   "money": 580.3
+  },
+  "Wolf": {
+   "mean": 18.5,
+   "win": 0.079,
+   "exp": 5.2,
+   "n": 76,
+   "orders": 165,
+   "money": 1405.3
+  },
+  "Billionaire": {
+   "mean": 15.5,
+   "win": 0.078,
+   "exp": 4.3,
+   "n": 90,
+   "orders": 91,
+   "money": 1395.2
+  },
+  "Supernatural": {
+   "mean": 2.1,
+   "win": 0.103,
+   "exp": 0.7,
+   "n": 39,
+   "orders": 21,
+   "money": 83.6
+  },
+  "Mafia": {
+   "mean": 2.6,
+   "win": 0.054,
+   "exp": 0.6,
+   "n": 74,
+   "orders": 124,
+   "money": 191.8
+  },
+  "Divorce": {
+   "mean": 0.5,
+   "win": 0.032,
+   "exp": 0.1,
+   "n": 31,
+   "orders": 22,
+   "money": 16.2
+  },
+  "Poverty": {
+   "mean": 0.1,
+   "win": 0.091,
+   "exp": 0.0,
+   "n": 22,
+   "orders": 4,
+   "money": 2.3
+  }
+ },
+ "starshort": {
+  "Billionaire": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 4,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Baby": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 3,
+   "orders": 0,
+   "money": 0.0
+  },
+  "_未识别": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 6,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Marriage": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 3,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Secret": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 3,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Royal": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 2,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Wolf": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 1,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Family": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 1,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Poverty": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 1,
+   "orders": 0,
+   "money": 0.0
+  }
+ },
+ "storyreel": {
+  "Marriage": {
+   "mean": 11.4,
+   "win": 0.2,
+   "exp": 5.1,
+   "n": 5,
+   "orders": 4,
+   "money": 57.1
+  },
+  "Royal": {
+   "mean": 9.5,
+   "win": 0.167,
+   "exp": 3.9,
+   "n": 6,
+   "orders": 4,
+   "money": 57.1
+  },
+  "Youth": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 2,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Baby": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 3,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Captive": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 1,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Mafia": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 5,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Secret": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 2,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Family": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 2,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Wolf": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 1,
+   "orders": 0,
+   "money": 0.0
+  },
+  "_未识别": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 3,
+   "orders": 0,
+   "money": 0.0
+  }
+ },
+ "dramawave": {
+  "Captive": {
+   "mean": 51.9,
+   "win": 0.273,
+   "exp": 27.1,
+   "n": 11,
+   "orders": 13,
+   "money": 571.4
+  },
+  "Divorce": {
+   "mean": 50.6,
+   "win": 0.222,
+   "exp": 23.9,
+   "n": 9,
+   "orders": 6,
+   "money": 455.4
+  },
+  "Family": {
+   "mean": 17.8,
+   "win": 0.267,
+   "exp": 9.2,
+   "n": 15,
+   "orders": 10,
+   "money": 266.3
+  },
+  "Marriage": {
+   "mean": 16.0,
+   "win": 0.135,
+   "exp": 5.9,
+   "n": 37,
+   "orders": 20,
+   "money": 591.3
+  },
+  "Youth": {
+   "mean": 15.4,
+   "win": 0.143,
+   "exp": 5.8,
+   "n": 7,
+   "orders": 4,
+   "money": 107.8
+  },
+  "_未识别": {
+   "mean": 15.0,
+   "win": 0.082,
+   "exp": 4.3,
+   "n": 61,
+   "orders": 17,
+   "money": 915.6
+  },
+  "Royal": {
+   "mean": 10.2,
+   "win": 0.103,
+   "exp": 3.3,
+   "n": 58,
+   "orders": 14,
+   "money": 592.5
+  },
+  "Mafia": {
+   "mean": 7.5,
+   "win": 0.105,
+   "exp": 2.4,
+   "n": 19,
+   "orders": 5,
+   "money": 143.0
+  },
+  "Baby": {
+   "mean": 6.2,
+   "win": 0.091,
+   "exp": 1.9,
+   "n": 22,
+   "orders": 5,
+   "money": 137.4
+  },
+  "Secret": {
+   "mean": 3.0,
+   "win": 0.182,
+   "exp": 1.3,
+   "n": 11,
+   "orders": 2,
+   "money": 33.1
+  },
+  "Billionaire": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 16,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Supernatural": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 14,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Wolf": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 16,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Revenge": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 2,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Poverty": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 5,
+   "orders": 0,
+   "money": 0.0
+  }
+ },
+ "touchshort": {
+  "_未识别": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 1,
+   "orders": 0,
+   "money": 0.0
+  }
+ },
+ "loveshots": {
+  "Mafia": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 1,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Captive": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 1,
+   "orders": 0,
+   "money": 0.0
+  },
+  "_未识别": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 1,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Wolf": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 1,
+   "orders": 0,
+   "money": 0.0
+  },
+  "Royal": {
+   "mean": 0.0,
+   "win": 0.0,
+   "exp": 0.0,
+   "n": 1,
+   "orders": 0,
+   "money": 0.0
+  }
+ }
+}
