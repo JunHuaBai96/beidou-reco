@@ -381,8 +381,12 @@ function renderNew(data) {
     const r = (disc.totals || {}).recent || {}, p = (disc.totals || {}).prev || {};
     const pct = p.orders ? ((r.orders - p.orders) / p.orders * 100).toFixed(1) : "0.0";
     const up = (disc.themes || []).filter(x => x.mult >= 1.2).slice(0, 3).map(x => `${esc(x.theme)} ${x.mult}x`);
+    const hcx = disc.hot_cross || {};
+    const hxLine = hcx.available
+      ? `；飞书剧单 榜上 ${esc((hcx.on || {}).n || 0)} 部（部均 ${esc((hcx.on || {}).orders_per || 0)} 单）vs 榜下 ${esc((hcx.off || {}).n || 0)} 部（部均 ${esc((hcx.off || {}).orders_per || 0)} 单）`
+      : "";
     discLine = `<br/><span class="muted">变量发现：近${esc(disc.recent_days || 7)}天订单 ${esc(r.orders || 0)} vs 前${esc(disc.recent_days || 7)}天 ${esc(p.orders || 0)}（${pct >= 0 ? "+" : ""}${esc(pct)}%）` +
-      (up.length ? `；升温题材 ${esc(up.join("、"))}` : "") + `</span>`;
+      (up.length ? `；升温题材 ${esc(up.join("、"))}` : "") + hxLine + `</span>`;
   }
   $("#newMeta").innerHTML =
     `上线窗口 ${esc(m.days || 14)} 天；新剧 ${esc(m.total || 0)} 部；跨剧场去重 ${esc(m.dup_merged || 0)} 部；` +
@@ -391,6 +395,7 @@ function renderNew(data) {
     (m.reborn_veto ? `（旧口径剔除 ${(m.reborn_vetoed || []).length} 部）` : "") +
     ` · NetShort 非 S 弃用 ${esc(m.netshort_non_s || 0)} 部（S 线 ${esc(m.netshort_s_line || 8.7)}）` +
     `<br/>题材矩阵：${esc(m.matrix_source || "matrix_v2（20 剧场 × 15 题材）")}；官方热榜 ${esc(m.hotlist_count || 0)} 部${m.hotlist_degraded ? "（缓存）" : ""}` +
+    `；飞书每日剧单 ${esc(m.feishu_hot_total || 0)} 个剧名（本次命中 ${esc(m.feishu_hot_count || 0)} 部）` +
     discLine +
     `<br/><span class="muted">${esc(m.rpm_note || "")}</span>` +
     ((m.errors || []).length ? `<br/><span style="color:var(--warn)">注意：${esc(m.errors.join("；"))}</span>` : "") +
@@ -406,7 +411,7 @@ function renderNew(data) {
       <th>题材分</th><th>推广</th><th>分</th><th>等级</th><th>建议</th><th>依据</th>
     </tr></thead><tbody>` + rows.map(r => `<tr>
       <td>${esc(r.rank)}</td>
-      <td class="name">${r.hot ? `<span class="gtag hot-tag">🔥热榜</span> ` : ""}${esc(r.name)}` +
+      <td class="name">${r.hot ? `<span class="gtag hot-tag" title="${esc((r.hot_src || []).join("+") || "热榜")}">🔥热榜</span> ` : ""}${esc(r.name)}` +
         `${r.reborn_flag ? `<div class="muted" style="color:var(--warn)" title="${esc(r.reborn_evidence || "")}">⚠重生标注（不否决）</div>` : ""}` +
         `${(r.also_on || []).length ? `<div class="muted">另在 ${esc(r.also_on.join("、"))}</div>` : ""}</td>
       <td>${esc(r.theater)}${r.rpm_ref != null ? `<div class="muted">RPM ${esc(r.rpm_ref)}</div>` : ""}</td>
