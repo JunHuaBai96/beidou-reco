@@ -1,33 +1,58 @@
 # -*- coding: utf-8 -*-
-"""找新剧引擎（v1.6.0 新增）。
+"""找新剧引擎（v1.7.0，对齐 drama-release-priority v4.7.3）。
 
-独立于 scout.py 的「爆款切片」口径，按 drama-release-priority v4.5 的可自动化部分筛新剧：
+独立于 scout.py 的「爆款切片」口径，按 drama-release-priority 最新口径做可自动化的预筛：
 
 - 新剧定义：剧目广场 publish_at 在 N 天窗口内（默认 14 天，允许 -1 天时区容差），
   并与出单库交叉——已有订单的剧是老剧，走复投，不参与新剧评选（skill Step 2 铁律）。
-- 题材×剧场矩阵：131 天全量实测的「都剧场都题材均额/剧」；取命中题材最高的两个求和，
-  再按剧场均值归一，用饱和曲线 L2=100*(1-e^(-rel/200)) 转 0-100 分（避免极端值压扁全批）。
-- 双口径 RPM：本地 MCP 订单无曝光字段，不能算 RPM(仅归因)，只给剧场 RPM 基线参考，
+- 题材×剧场矩阵：assets/matrix_v2.json（20 剧场 × 15 题材，131 天全量），
+  l2_rel = 命中题材 exp 前二和 ÷ 剧场题材 exp 均值 ×100，
+  再用饱和曲线 L2 = 100×(1-e^(-l2_rel/200)) 转 0-100 分（避免极端值压扁全批）。
+- 双口径 RPM：本地订单无曝光字段，不能算 RPM(仅归因)，只给剧场 RPM 基线参考，
   并在报告里明确写局限——评估新剧效率需平台实测数据，不能把含长尾口径当收益预测。
-- 一票否决：标题层 Reborn/Reincarnated/Second Chance/Back to/Rebirth 直接否决；
-  简介命中只标「疑似重生（需人工核台词）」，不自动否决，避免误杀。
+- 重生（v4.5.1 硬规则）：不再一票否决——标题/简介命中只做风险标注（reborn_flag + 证据），
+  正常参排、不划掉不降级，投不投由用户定；保留旧口径开关 reborn_veto（默认关闭）。
+- NetShort 单独 S 线（v4.7.3）：S 判定线 72→78，12 分制预评分等效 8.0→8.7；
+  分数本身不改、其他等级线不变；未达 S 的 NetShort 记 A 并按「非 S 弃用」不发布。
+- 题材新鲜度（v4.7.2）：新鲜度 = 题材在近期新剧中的占比 ÷ 全站近期剧占比（广场 publish_at
+  口径近似）；只做观察信号，不参与打分（纪律：连续 3 天同向 + 人工确认才回写权重）。
+- Step -1/-2（v4.6）：报告开头给【今日变量发现】【自更新决定】两节，用二组/三组看板逐日
+  数据做近 7 天 vs 前 7 天对比；只发现信号、不自动改分。
 - 低价值剧场：dramawave（RPM 0.01）/ moboreels（客单 $1.4）默认砍，可用开关关闭。
-- 官方热榜命中 +2 分并标 🔥，优先级：热榜 > 题材×剧场 > 平台客单 > 集数/锁点/分成。
+- 官方热榜命中 +2 分并标 🔥，排序：等级 > 预评分 > 题材分 > 热榜 > 客单 > 推广 > 上线新。
 - 台词层（55%）与 HSD 画面层（8%）需要本地视频 ASR/抽帧，工具只做元数据预筛，
-  报告里明确写局限，人工判读后可回填原「找剧」页的六判据。
+  报告里明确写局限，人工判读后可用六判据回填重新分级。
 
-本模块不修改 scout/reco 的任何行为，仅在 app.py 注册新 API 后由新页签调用。
+本模块不修改 scout/reco 的任何行为，仅在 app.py 注册新 API 后由「④ 找新剧」页签调用。
 """
 from __future__ import annotations
 
 import datetime as _dt
+import json
 import math
+import os
 import re
 
 from . import genre as G
 from . import scout as SC
 
-# 131 天全量实测题材×剧场均额/剧（美元）。None = 该剧场该题材样本不足。
+# ---------------------------------------------------------------- 口径常量
+# 12 分制元数据预评分分级线：S≥8.0 / A≥6 / B+≥4 / <4 放弃
+S_LINE = 8.0
+# v4.7.3 NetShort 单独 S 线：72→78，等效到 12 分制 = 8 × 78/72 ≈ 8.7。
+# 只抬 S 判定线：分数本身不改、其余等级线不变；未达 S 的 NetShort 记 A 按「非 S 弃用」。
+NETSHORT_S_LINE = 8.7
+
+# 题材新鲜度（v4.7.2）：近期窗口（天）与样本门槛（全站该题材至少 N 部）
+FRESH_DAYS = 14
+FRESH_MIN_SAMPLE = 20
+
+# 变量发现（v4.6 Step -1）：近 N 天 vs 前 N 天，单题材两窗各需 ≥ 8 单
+DISC_DAYS = 7
+DISC_MIN_ORDERS = 8
+
+# 131 天全量实测题材×剧场均额/剧（美元，旧 5 剧场手抄表）——
+# 仅在 matrix_v2.json 缺失时兜底；正常路径全部走 matrix_v2（20 剧场）。
 THEME_VALUES = {
     "wolf":        {"flickreels": 733, "yourchannel_drama": 36, "netshort": 21,  "kalostv": 0,   "stardusttv": 40},
     "billionaire": {"flickreels": 504, "yourchannel_drama": 27, "netshort": 57,  "kalostv": 24,  "stardusttv": 154},
@@ -45,44 +70,85 @@ THEME_VALUES = {
     "youth":       {"flickreels": None, "yourchannel_drama": 64, "netshort": 12, "kalostv": 0},
     "poverty":     {"flickreels": None, "yourchannel_drama": 167, "netshort": 0, "kalostv": 0},
 }
+
 THEME_CN = {
-    "wolf": "狼人", "billionaire": "富豪", "divorce": "离婚", "baby": "萌宝",
-    "royal": "王族", "marriage": "婚姻", "mafia": "黑帮", "secret": "秘密",
-    "captive": "虐恋", "revenge": "复仇", "reborn": "重生", "vampire": "吸血鬼",
-    "contract": "契约", "youth": "青春", "poverty": "贫穷",
+    "Wolf": "狼人", "Billionaire": "富豪", "Divorce": "离婚", "Baby": "萌宝",
+    "Royal": "王族/龙", "Marriage": "婚姻", "Mafia": "黑帮", "Secret": "秘密",
+    "Captive": "虐恋/囚禁", "Revenge": "复仇", "Reborn": "重生",
+    "Supernatural": "超自然/吸血鬼", "Youth": "青春", "Poverty": "贫穷", "Family": "家庭",
 }
 THEME_RE = {
-    "wolf":        r"\b(wolf|werewolf|alpha|omega|pack|moon\s?born|luna)\b",
-    "billionaire": r"\b(billionaire|billion|millionaire|tycoon|fortune|inherit|heir(ess)?)\b",
-    "divorce":     r"\b(divorc(e|ed|ing)|sign(ed|s)? (the )?papers)\b",
-    "baby":        r"\b(baby|pregnan|newborn|son|daughter|kid|children)\b",
-    "royal":       r"\b(king|queen|prince|princess|throne|crown|royal|dragon)\b",
-    "marriage":    r"\b(marriage|married|marry|wedding|bride|groom|husband|wife)\b",
-    "mafia":       r"\b(mafia|don|bratva|gangster|crime|cartel|boss)\b",
-    "secret":      r"\b(secret|hidden|truth|reveal|disguise|identity)\b",
-    "captive":     r"\b(captive|captur|kidnap|imprison|forced|abused|trapped|slave)\b",
-    "revenge":     r"\b(revenge|avenge|payback|get even|retaliat)\b",
-    "reborn":      r"\b(reborn|reincarnat|past life|second chance|rebirth|all over again)\b",
-    "vampire":     r"\b(vampire|immortal|bloodline)\b",
-    "contract":    r"\b(contract|agreement|one.?night|deal)\b",
-    "youth":       r"\b(college|school|academy|student|teen|high school|campus|football|basketball)\b",
-    "poverty":     r"\b(poor|poverty|street|slum|servant|maid|housekeeper|rags)\b",
+    "Wolf":         r"\b(wolf|werewolf|alpha|omega|pack|moon\s?born|luna|lycan)\b",
+    "Billionaire":  r"\b(billionaire|billion|millionaire|tycoon|fortune|inherit|heir(ess)?)\b",
+    "Divorce":      r"\b(divorc(e|ed|ing)|sign(ed|s)? (the )?papers)\b",
+    "Baby":         r"\b(baby|pregnan|newborn|son|daughter|kid|children)\b",
+    "Royal":        r"\b(king|queen|prince|princess|throne|crown|royal|dragon)\b",
+    "Marriage":     r"\b(marriage|married|marry|wedding|bride|groom|husband|wife|contract)\b",
+    "Mafia":        r"\b(mafia|don|bratva|gangster|crime|cartel|boss)\b",
+    "Secret":       r"\b(secret|hidden|truth|reveal|disguise|identity)\b",
+    "Captive":      r"\b(captive|captur|kidnap|imprison|forced|abused|trapped|slave)\b",
+    "Revenge":      r"\b(revenge|avenge|payback|get even|retaliat)\b",
+    "Reborn":       r"\b(reborn|reincarnat|past life|second chance|rebirth|all over again)\b",
+    "Supernatural": r"\b(vampire|immortal|bloodline|witch|demon|curse|mermaid|phoenix|magic)\b",
+    "Youth":        r"\b(college|school|academy|student|teen|high school|campus|football|basketball)\b",
+    "Poverty":      r"\b(poor|poverty|street|slum|servant|maid|housekeeper|rags)\b",
+    "Family":       r"\b(family|mom|mother|father|parents?|sister|brother|grandma|aunt|uncle)\b",
 }
 ZH2THEME = {
-    "ABO/狼人": ["wolf"], "豪门/总裁": ["billionaire", "royal"],
-    "黑帮/犯罪": ["mafia"], "校园/体育": ["youth"], "娱乐圈/竞技": ["youth"],
-    "穿越/系统/重生": ["reborn"], "现实向": ["poverty", "divorce"],
+    "ABO/狼人": ["Wolf"], "豪门/总裁": ["Billionaire", "Royal"],
+    "黑帮/犯罪": ["Mafia"], "校园/体育": ["Youth"], "娱乐圈/竞技": ["Youth"],
+    "穿越/系统/重生": ["Reborn"], "现实向": ["Poverty", "Divorce"],
+    "人外/奇幻": ["Supernatural"],
 }
+# 旧兜底表 key（小写）到矩阵题材名
+_OLDKEY = {"Wolf": "wolf", "Billionaire": "billionaire", "Divorce": "divorce",
+           "Baby": "baby", "Royal": "royal", "Marriage": "marriage", "Mafia": "mafia",
+           "Secret": "secret", "Captive": "captive", "Revenge": "revenge",
+           "Reborn": "reborn", "Supernatural": "vampire", "Youth": "youth",
+           "Poverty": "poverty"}
+# ctx 的 app_id 与 matrix_v2 的键名差异
+_MKEY = {"yourchannel_drama": "yourchannel"}
+
 # 剧场 RPM(仅归因,全量) 参考，用于排序权重与报告展示；本地无曝光字段，不参与打分。
 THEATER_RPM = {"flickreels": 0.17, "yourchannel_drama": 0.26, "netshort": 0.14,
                "stardusttv": 0.14, "kalostv": 0.27, "dramawave": 0.01, "moboreels": 0.02}
-LOW_VALUE = {"dramawave": "RPM 0.01（全量最低档）", "moboreels": "客单 $1.4、RPM 0.02"}
+LOW_VALUE = {"dramawave": "RPM 0.01（全量最低档）", "moboreels": "客单 $1.4、RPM 0.03"}
 REBORN_RE = re.compile(
     r"\b(reborn|reincarnat(ed|ion)?|rebirth|past life|second chance|back to (the )?past|"
     r"all over again|in my last life|do it all over)\b", re.I)
 
 
+# ---------------------------------------------------------------- 矩阵加载
+def _load_matrix() -> dict:
+    """读 assets/matrix_v2.json（20 剧场 × 15 题材，131 天全量）。读不到返回 {}。"""
+    p = os.path.join(G.base_dir(), "assets", "matrix_v2.json")
+    try:
+        m = json.load(open(p, encoding="utf-8"))
+        if isinstance(m, dict) and m:
+            return m
+    except Exception:
+        pass
+    return {}
+
+
+MATRIX = _load_matrix()
+
+
+def _theme_means(matrix: dict) -> dict:
+    """各剧场题材 exp 均值（正 exp 的题材，不含 _未识别），用于相对化。"""
+    out = {}
+    for app, m in (matrix or {}).items():
+        vals = [v.get("exp", 0) for v in (m or {}).values()
+                if isinstance(v, dict) and v.get("exp", 0) > 0]
+        out[app] = (sum(vals) / len(vals)) if vals else 0.0
+    return out
+
+
+THEME_MEAN = _theme_means(MATRIX)
+
+
 def _baselines() -> dict:
+    """旧兜底表的剧场均值（仅 MATRIX 缺失时用）。"""
     acc = {}
     for vals in THEME_VALUES.values():
         for app, v in vals.items():
@@ -92,6 +158,15 @@ def _baselines() -> dict:
 
 
 BASELINES = _baselines()
+
+
+def _tval(app: str, t: str) -> float:
+    """该剧场该题材的均额 $/剧（矩阵 mean；矩阵缺失时走旧表）。"""
+    mk = _MKEY.get(app, app)
+    v = (MATRIX.get(mk) or {}).get(t)
+    if isinstance(v, dict):
+        return float(v.get("mean") or 0)
+    return float((THEME_VALUES.get(_OLDKEY.get(t, "")) or {}).get(app) or 0)
 
 
 def _int(v) -> int:
@@ -132,8 +207,30 @@ def _themes(name: str, desc: str, tags: list) -> list:
 
 
 def _l2(app: str, themes: list) -> tuple:
-    """题材×剧场变现分：取最高两个题材均额求和，按剧场均值归一后走饱和曲线。"""
-    vals = sorted(((THEME_VALUES.get(t) or {}).get(app) or 0) for t in themes)[::-1]
+    """L2 变现分（matrix_v2）：题材 exp 前二和 / 剧场 exp 均值 ×100 → 饱和曲线。
+
+    返回 (l2 0-100, l2_abs 均额$, l2_rel)。矩阵缺失时退回旧 5 剧场手抄表。
+    """
+    mk = _MKEY.get(app, app)
+    m = MATRIX.get(mk) or {}
+    if m:
+        mean = THEME_MEAN.get(mk) or 0.0
+        hits = [m.get(t) for t in themes]
+        hits = [v for v in hits if isinstance(v, dict) and v.get("exp", 0) > 0]
+        hits.sort(key=lambda v: -v.get("exp", 0))
+        if hits:
+            e = sum(v.get("exp", 0) for v in hits[:2])
+            raw = sum(v.get("mean", 0) for v in hits[:2])
+        else:
+            fb = m.get("_未识别") or {}
+            e = fb.get("exp", 0) or 0
+            raw = fb.get("mean", 0) or 0
+        rel = round(e / mean * 100.0, 1) if mean else 0.0
+        l2 = round(100.0 * (1.0 - math.exp(-rel / 200.0)), 1)
+        return l2, round(raw, 1), rel
+    # 兜底：旧版 5 剧场均额表
+    vals = sorted(((THEME_VALUES.get(_OLDKEY.get(t, "")) or {}).get(app) or 0)
+                  for t in themes)[::-1]
     raw = sum(vals[:2])
     base = BASELINES.get(app) or 100.0
     rel = raw / base * 100.0
@@ -141,11 +238,161 @@ def _l2(app: str, themes: list) -> tuple:
     return round(score, 1), raw, round(rel, 1)
 
 
-def _action(grade: str) -> str:
+def _grade_new(score: float, app: str, hot: bool = False) -> tuple:
+    """v4.7.3 分级：除 NetShort 单独 S 线外，所有等级线与其他剧场一致。"""
+    extra = " + 官方热榜" if hot else ""
+    if app == "netshort":
+        if score >= NETSHORT_S_LINE:
+            return "S", "元数据预评分 %.1f ≥ NetShort S 线 %.1f（v4.7.3，等效 72→78）%s" % (
+                score, NETSHORT_S_LINE, extra)
+        if score >= S_LINE:
+            return "A", "NetShort S 线 %.1f 未达（v4.7.3 等效 72→78）→ 记 A，按非 S 弃用" % NETSHORT_S_LINE
+    if score >= S_LINE:
+        return "S", "元数据预评分 ≥8%s" % extra
+    if score >= 6:
+        return "A", "元数据预评分 6-7"
+    if score >= 4:
+        return "B+", "元数据预评分 4-5，备选"
+    return "放弃", "元数据预评分 <4，无爆款潜质"
+
+
+def _action(grade: str, app: str = "") -> str:
+    """投放动作：NetShort 非 S 一律弃用（v4.7.3）。"""
+    if app == "netshort" and grade != "S":
+        return "不投（NetShort 非 S 弃用）"
     return {"S": "首发 3-5 万曝光", "A": "次发测水 1-2 万",
             "B+": "小量测", "放弃": "不投"}.get(grade, "不投")
 
 
+def _sort_key(x: dict):
+    return (SC.GRADE_ORDER.get(x["grade"], 4), -x["score"], -x["l2"],
+            -(1 if x.get("hot") else 0), -(x.get("rpc") or 0),
+            -(x.get("promoter") or 0), x.get("age_days") or 999)
+
+
+# ---------------------------------------------------------------- 题材新鲜度
+def _freshness(ctx: dict, recent_days: int = FRESH_DAYS) -> dict:
+    """题材新鲜度倍数（v4.7.2）：(该题材近期新剧占比) ÷ (全站近期新剧占比)。
+
+    近期新剧 = 该剧在 A组/B组 看板逐日订单里「首现日期」距今 ≤ recent_days 天
+    （skill 的 first_day 口径，本地用看板逐日数据近似）。只看热度方向，不参与打分。
+    """
+    first = {}
+    for key in ("dashboard", "team_dashboard"):
+        for d in (ctx.get(key) or {}).get("days") or []:
+            ds = d.get("date") or ""
+            if not ds:
+                continue
+            for x in d.get("dramas") or []:
+                nm = (x.get("serial_name") or "").strip()
+                if not nm:
+                    continue
+                k = nm.lower()
+                if k not in first or ds < first[k]:
+                    first[k] = ds
+    if not first:
+        return {}
+    dates = sorted(first.values())
+    try:
+        end = _dt.date.fromisoformat(dates[-1])
+    except Exception:
+        return {}
+    cut = (end - _dt.timedelta(days=recent_days)).isoformat()
+    recent = sum(1 for v in first.values() if v >= cut)
+    base = recent / len(first) if first else 0.0
+    if base <= 0:
+        return {}
+    t_tot, t_rec = {}, {}
+    for nm, fd in first.items():
+        for t in _themes(nm, "", []):
+            t_tot[t] = t_tot.get(t, 0) + 1
+            if fd >= cut:
+                t_rec[t] = t_rec.get(t, 0) + 1
+    return {t: round((t_rec.get(t, 0) / n) / base, 2)
+            for t, n in t_tot.items() if n >= FRESH_MIN_SAMPLE}
+
+
+# ---------------------------------------------------------------- Step -1 变量发现
+def _discovery(ctx: dict, recent_days: int = DISC_DAYS) -> dict:
+    """Step -1 变量发现：用 A组/B组 看板逐日数据做「近 N 天 vs 前 N 天」窗口对比。
+
+    只发现信号、不自动改分（v4.6 纪律：连续 3 天同向 + 样本够 + 人工确认才回写权重）。
+    飞书每日剧单、历史爆款剧单本地没有，如实标注缺失，不编造。
+    """
+    out = {"available": False, "recent_days": recent_days, "windows": {},
+           "totals": {}, "themes": [], "notes": []}
+    rows = []
+    for key, label in (("dashboard", "A组"), ("team_dashboard", "B组")):
+        dash = ctx.get(key) or {}
+        days = dash.get("days") or []
+        dates = sorted(d.get("date") for d in days if d.get("date"))
+        out["windows"][label] = {
+            "from": dates[0] if dates else "", "to": dates[-1] if dates else "",
+            "days": len(dates), "degraded": bool(dash.get("_degraded")),
+        }
+        for d in days:
+            ds = d.get("date") or ""
+            for x in d.get("dramas") or []:
+                nm = str(x.get("serial_name") or "")
+                rows.append((ds, _int(x.get("order_count")),
+                             float(x.get("sum_order_amount") or 0),
+                             float(x.get("sum_share_amount") or 0),
+                             _int(x.get("click_count")), _themes(nm, "", [])))
+    if not rows:
+        out["notes"].append("看板逐日数据缺失，本次未做变量发现")
+        return out
+    dates = sorted({r[0] for r in rows if r[0]})
+    if len(dates) < 2:
+        out["notes"].append("看板逐日数据不足 2 天，无法做窗口对比")
+        return out
+    end = _dt.date.fromisoformat(dates[-1])
+    rec_from = (end - _dt.timedelta(days=recent_days - 1)).isoformat()
+    prev_to = (end - _dt.timedelta(days=recent_days)).isoformat()
+    prev_from = (end - _dt.timedelta(days=2 * recent_days - 1)).isoformat()
+
+    def agg(pred):
+        o = {"orders": 0, "amount": 0.0, "share": 0.0, "clicks": 0, "themes": {}}
+        for ds, orders, amt, share, clicks, ths in rows:
+            if not pred(ds):
+                continue
+            o["orders"] += orders
+            o["amount"] += amt
+            o["share"] += share
+            o["clicks"] += clicks
+            for t in ths:
+                th = o["themes"].setdefault(t, 0)
+                o["themes"][t] = th + orders
+        o["aov"] = round(o["amount"] / o["orders"], 2) if o["orders"] else 0
+        o["rpc"] = round(o["share"] / o["clicks"], 4) if o["clicks"] else 0
+        return o
+
+    rec = agg(lambda d: rec_from <= d <= dates[-1])
+    prev = agg(lambda d: prev_from <= d <= prev_to)
+    out["available"] = True
+    out["windows"]["recent"] = {"from": rec_from, "to": dates[-1]}
+    out["windows"]["prev"] = {"from": prev_from, "to": prev_to}
+    out["totals"] = {
+        "recent": {"orders": rec["orders"], "amount": round(rec["amount"], 2),
+                   "aov": rec["aov"], "rpc": rec["rpc"]},
+        "prev": {"orders": prev["orders"], "amount": round(prev["amount"], 2),
+                 "aov": prev["aov"], "rpc": prev["rpc"]},
+    }
+    movers = []
+    for t, rn in rec["themes"].items():
+        pn = prev["themes"].get(t, 0)
+        if rn < DISC_MIN_ORDERS or pn < DISC_MIN_ORDERS:
+            continue
+        rs = rn / rec["orders"] if rec["orders"] else 0
+        ps = pn / prev["orders"] if prev["orders"] else 0
+        if ps > 0:
+            movers.append({"theme": t, "mult": round(rs / ps, 2),
+                           "recent_orders": rn, "prev_orders": pn})
+    movers.sort(key=lambda x: -x["mult"])
+    out["themes"] = movers[:12]
+    return out
+
+
+# ---------------------------------------------------------------- 主流程
 def find_new(ctx: dict, params: dict | None = None) -> dict:
     """从已拉取的 context 里筛新剧。返回 {"rows": [...], "meta": {...}}。"""
     p = params or {}
@@ -157,7 +404,7 @@ def find_new(ctx: dict, params: dict | None = None) -> dict:
         days = 14
     only_en = bool(p.get("only_english", True))
     exclude_ordered = bool(p.get("exclude_ordered", True))
-    reborn_veto = bool(p.get("reborn_veto", True))
+    reborn_veto = bool(p.get("reborn_veto", False))     # v4.5.1：默认关闭（不否决）
     low_value_out = bool(p.get("low_value_out", True))
     want_app = (p.get("theater") or "all").strip()
     min_grade = (p.get("min_grade") or "all").strip()
@@ -174,7 +421,11 @@ def find_new(ctx: dict, params: dict | None = None) -> dict:
         "dropped_lang": 0, "dropped_nodate": 0, "dropped_old": 0,
         "dropped_future": 0, "dropped_low_value": 0, "dropped_theater": 0,
         "dup_merged": 0, "excluded": [], "republish": [], "reborn_vetoed": [],
-        "matrix_source": "drama-release-priority v4.5 / 131 天全量 5,895 部",
+        "reborn_flagged": [],
+        "matrix_source": "drama-release-priority v4.7.3 / matrix_v2（20 剧场 × 15 题材，131 天全量）",
+        "skill_version": "v4.7.3",
+        "netshort_s_line": NETSHORT_S_LINE,
+        "freshness_recent_days": FRESH_DAYS,
         "rpm_note": "本地订单无曝光字段，无法计算 RPM(仅归因)；剧场 RPM 仅作参考基线，不能当收益预测",
     }
 
@@ -249,6 +500,10 @@ def find_new(ctx: dict, params: dict | None = None) -> dict:
         c["order_amount"] = round(float(o.get("amount") or 0), 2)
         cands.append(c)
 
+    # 2.5) 题材新鲜度（v4.7.2，看板首现日口径，观察信号，不参与打分）
+    fresh = _freshness(ctx)
+    meta["freshness"] = fresh
+
     # 3) 逐部评分
     rows = []
     for c in cands:
@@ -256,13 +511,24 @@ def find_new(ctx: dict, params: dict | None = None) -> dict:
         desc = r.get("description") or ""
         tags = G.genre_of(name, summary=desc)   # 复用现有双口径题材映射，简介辅助判读
         themes = _themes(name, desc, tags)
+        themes_sorted = sorted(themes, key=lambda t: -_tval(app, t))
         l2, l2_raw, l2_rel = _l2(app, themes)
         hot = G.n3(name) in hkeys
-        reborn_title = bool(REBORN_RE.search(name))
-        reborn_desc = bool(REBORN_RE.search(desc[:1500])) and not reborn_title
-        if reborn_title and reborn_veto:
+
+        # 重生（v4.5.1）：只做风险标注，不在 L0 剔除；旧口径开关保持可选（默认关）
+        mt = REBORN_RE.search(name)
+        md = REBORN_RE.search(desc[:1500]) if not mt else None
+        reborn_ev = ""
+        if mt:
+            reborn_ev = "标题：%s" % mt.group(0)
+        elif md:
+            reborn_ev = "简介：%s" % md.group(0)
+        if mt and reborn_veto:
             meta["reborn_vetoed"].append({"name": name, "evidence": "标题命中重生关键词"})
             continue
+        if reborn_ev:
+            meta["reborn_flagged"].append({"name": name, "evidence": reborn_ev})
+
         ep = _int(r.get("episode_count"))
         lock = _int(r.get("locked_point")) or None
         share = _float(r.get("share_rate"))
@@ -280,8 +546,8 @@ def find_new(ctx: dict, params: dict | None = None) -> dict:
         pts += min(3.0, l2 / 100.0 * 3.0)
         notes.append("题材×剧场 %s：%.0f 分（%s）" % (
             G.APP2NAME.get(app, app), l2,
-            "、".join("%s %d" % (THEME_CN.get(t, t), (THEME_VALUES.get(t) or {}).get(app) or 0)
-                     for t in themes[:3]) or "未命中矩阵题材"))
+            "、".join("%s $%.0f" % (THEME_CN.get(t, t), _tval(app, t))
+                     for t in themes_sorted[:3]) or "未命中矩阵题材"))
         if ep >= 60:
             pts += 2.0
             notes.append("集数 %d（≥60）" % ep)
@@ -300,26 +566,41 @@ def find_new(ctx: dict, params: dict | None = None) -> dict:
         if pro > 1000:
             pts += 1.0
             notes.append("推广 %d" % pro)
-        if reborn_desc:
-            notes.append("⚠简介疑似重生，需人工核台词（未自动否决）")
+        if reborn_ev:
+            notes.append("⚠重生风险标注（%s；v4.5.1 不否决，正常参排）" % reborn_ev)
         if c["orders"]:
             notes.append("已出单 %d 单（复投口径，不参与新剧）" % c["orders"])
 
+        # 题材新鲜度（观察项，不加分）
+        fresh_val, fresh_theme = None, ""
+        if themes:
+            ft = max(themes, key=lambda t: fresh.get(t) or 0)
+            fv = fresh.get(ft)
+            if fv:
+                fresh_val, fresh_theme = fv, ft
+        if fresh_val is not None and fresh_val >= 1.3:
+            notes.append("题材新鲜度 %.2fx（%s 近期升温，仅观察不加分）" % (
+                fresh_val, THEME_CN.get(fresh_theme, fresh_theme)))
+
         score = round(min(12.0, max(0.0, pts)), 1)
-        grade = "S" if score >= 8 else ("A" if score >= 6 else ("B+" if score >= 4 else "放弃"))
-        theme_cn = [THEME_CN.get(t, t) for t in themes[:2]]
-        hook = "被夺「%s」" % loss if loss_hit else ("题材 " + "、".join(theme_cn) if theme_cn else "—")
+        grade, grade_why = _grade_new(score, app, hot)
+        if app == "netshort" and grade != "S":
+            notes.append("NetShort 非 S 弃用（v4.7.3：S 线等效 72→78，预评分至少 %.1f 才发布）"
+                         % NETSHORT_S_LINE)
+        theme_cn = [THEME_CN.get(t, t) for t in themes_sorted[:3]]
+        hook = "被夺「%s」" % loss if loss_hit else ("题材 " + "、".join(theme_cn[:2]) if theme_cn else "—")
         row = {
             "name": name, "app": app, "theater": G.APP2NAME.get(app, app),
             "pub": c["pub"], "age_days": c["age"], "type": "新剧" if c["age"] <= 7 else "近期上线",
-            "tags": tags, "themes": [THEME_CN.get(t, t) for t in themes[:4]],
+            "tags": tags, "themes": [THEME_CN.get(t, t) for t in themes_sorted[:4]],
             "l2": l2, "l2_raw": l2_raw, "l2_rel": l2_rel,
             "rpm_ref": THEATER_RPM.get(app), "rpc": SC.RPC_ANCHOR.get(app),
-            "hot": hot, "bl": bl, "reborn_flag": reborn_title or reborn_desc,
+            "hot": hot, "bl": bl, "reborn_flag": bool(reborn_ev),
+            "reborn_evidence": reborn_ev,
+            "fresh": fresh_val, "fresh_theme": THEME_CN.get(fresh_theme, fresh_theme) if fresh_theme else "",
             "ep": ep or None, "lock": lock, "share": share, "promoter": pro or None,
-            "score": score, "grade": grade, "action": _action(grade),
-            "grade_why": "元数据预评分 %s（题材×剧场 %s；RPM 口径见报告局限）" % (
-                score, l2),
+            "score": score, "grade": grade, "action": _action(grade, app),
+            "grade_why": "%s；题材×剧场 %.0f（rel %.0f）" % (grade_why, l2, l2_rel),
             "hook": hook,
             "orders": c["orders"], "order_amount": c["order_amount"],
             "also_on": [G.APP2NAME.get(a, a) for a in c["also_on"]],
@@ -327,10 +608,8 @@ def find_new(ctx: dict, params: dict | None = None) -> dict:
         }
         rows.append(row)
 
-    # 4) 排序：等级 > 总分 > 题材变现分 > 热榜 > 客单 > 推广 > 上线新
-    rows.sort(key=lambda x: (SC.GRADE_ORDER.get(x["grade"], 4), -x["score"], -x["l2"],
-                             -(1 if x["hot"] else 0), -(x["rpc"] or 0),
-                             -(x["promoter"] or 0), x["age_days"]))
+    # 4) 排序 + 最低等级过滤
+    rows.sort(key=_sort_key)
     if min_grade in ("S", "A", "B+"):
         allow = {"S": ["S"], "A": ["S", "A"], "B+": ["S", "A", "B+"]}[min_grade]
         rows = [x for x in rows if x["grade"] in allow]
@@ -339,43 +618,160 @@ def find_new(ctx: dict, params: dict | None = None) -> dict:
     meta["total"] = len(rows)
     meta["counts"] = SC._counts(rows)
     meta["excluded_names"] = [e["name"] for e in meta["excluded"]]
+    meta["reborn_flagged_count"] = len(meta["reborn_flagged"])
+    meta["netshort_non_s"] = sum(1 for x in rows if x["app"] == "netshort" and x["grade"] != "S")
+    meta["discovery"] = _discovery(ctx)
     return {"rows": rows, "meta": meta}
 
 
+# ---------------------------------------------------------------- 人工六判据回填
+def apply_manual(res: dict, scores: dict) -> int:
+    """把人工六判据分回填到找新剧清单，按 v4.7.3 口径重判等级并重新排序。返回应用条数。"""
+    n = 0
+    for r in res.get("rows") or []:
+        sc = scores.get(G.n3(r["name"]))
+        if not sc:
+            continue
+        r["crit"] = sc
+        r["manual"] = True
+        total = sum(sc)
+        r["score"] = total
+        g, why = _grade_new(total, r.get("app") or "", bool(r.get("hot")))
+        r["grade"], r["grade_why"] = g, why
+        r["action"] = _action(g, r.get("app") or "")
+        if g != "S" and r.get("app") == "netshort":
+            note = "NetShort 非 S 弃用（v4.7.3：S 线等效 72→78，预评分至少 %.1f 才发布）" % NETSHORT_S_LINE
+            if note not in (r.get("notes") or []):
+                r.setdefault("notes", []).append(note)
+        n += 1
+    if n:
+        rows = res["rows"]
+        rows.sort(key=_sort_key)
+        for i, x in enumerate(rows, 1):
+            x["rank"] = i
+        m = res["meta"]
+        m["counts"] = SC._counts(rows)
+        m["manual_applied"] = (m.get("manual_applied") or 0) + n
+        m["netshort_non_s"] = sum(1 for x in rows if x.get("app") == "netshort" and x["grade"] != "S")
+    return n
+
+
+# ---------------------------------------------------------------- 报告
+def _discovery_md(m: dict) -> list:
+    """【今日变量发现】+【自更新决定】两节（v4.6 Step -1/-2，报告开头必带）。"""
+    L = []
+    d = m.get("discovery") or {}
+    L.append("【今日变量发现】")
+    if not d.get("available"):
+        L.append("- 看板逐日数据不可用（%s）；本次未做变量发现，沿用 v4.7.3 固定因素。" % (
+            "；".join(d.get("notes") or []) or "无数据"))
+    else:
+        w = d.get("windows") or {}
+        a = w.get("A组") or {}
+        b = w.get("B组") or {}
+        rc = w.get("recent") or {}
+        pv = w.get("prev") or {}
+        t = d.get("totals") or {}
+        r, p = t.get("recent") or {}, t.get("prev") or {}
+        L.append("- 数据窗口：A组看板 %s~%s（%s 天）· B组看板 %s~%s（%s 天）；"
+                 "对比窗口 近 %s 天（%s~%s）vs 前 %s 天（%s~%s）。" % (
+                     a.get("from") or "—", a.get("to") or "—", a.get("days") or 0,
+                     b.get("from") or "—", b.get("to") or "—", b.get("days") or 0,
+                     d.get("recent_days") or DISC_DAYS, rc.get("from") or "—", rc.get("to") or "—",
+                     d.get("recent_days") or DISC_DAYS, pv.get("from") or "—", pv.get("to") or "—"))
+        if r and p:
+            def _delta(x, y):
+                return (round((x - y) / y * 100.0, 1) if y else 0.0)
+
+            L.append("- 大盘：订单 %d → %d（%+.1f%%）；订单金额 $%s → $%s；客单价 $%s → $%s；"
+                     "RPC(佣金/点击) %s → %s。" % (
+                         p.get("orders", 0), r.get("orders", 0), _delta(r.get("orders", 0), p.get("orders", 0)),
+                         p.get("amount", 0), r.get("amount", 0),
+                         p.get("aov", 0), r.get("aov", 0), p.get("rpc", 0), r.get("rpc", 0)))
+        ms = d.get("themes") or []
+        up = [x for x in ms if x.get("mult", 0) >= 1.2][:4]
+        dn = [x for x in reversed(ms) if x.get("mult", 0) <= 0.8][:3]
+        if up:
+            L.append("- 题材份额升温（近 %s 天占比/前 %s 天，两窗各 ≥%d 单）：%s。" % (
+                d.get("recent_days") or DISC_DAYS, d.get("recent_days") or DISC_DAYS, DISC_MIN_ORDERS,
+                "；".join("%s %.2fx（%d→%d 单）" % (THEME_CN.get(x["theme"], x["theme"]), x["mult"],
+                                                  x["prev_orders"], x["recent_orders"]) for x in up)))
+        if dn:
+            L.append("- 题材份额降温：%s。" % (
+                "；".join("%s %.2fx（%d→%d 单）" % (THEME_CN.get(x["theme"], x["theme"]), x["mult"],
+                                                 x["prev_orders"], x["recent_orders"]) for x in dn)))
+        if not up and not dn:
+            L.append("- 题材份额无显著漂移（样本 ≥ %d 单的题材里没有倍数 ≥1.2 或 ≤0.8）。" % DISC_MIN_ORDERS)
+    L.append("- 固定因素核对：题材×剧场矩阵（20 剧场 × 15 题材）、平台客单价分层、"
+             "NetShort 单独 S 线（等效 78）、重生仅标注不否决 —— 与 v4.7.3 一致，本期无推翻性新证据。")
+    L.append("- 数据缺口：飞书每日剧单、历史爆款剧单本地未接入，本次不做榜上/榜下交叉与历史验证。")
+    L.append("")
+    L.append("【自更新决定】")
+    L.append("- 沿用：drama-release-priority v4.7.3 口径与四层权重（L3b 55% / L2 25% / L1 12% / HSD 8%）、"
+             "matrix_v2 题材×剧场矩阵、NetShort 单独 S 线、重生仅风险标注。")
+    if d.get("available"):
+        ms = [x for x in (d.get("themes") or []) if x.get("mult", 0) >= 1.2][:3]
+        if ms:
+            L.append("- 本期选材倾向：关注升温题材 %s（仅作同分时的观察依据，不自动加分）。" % (
+                "、".join("%s %.2fx" % (THEME_CN.get(x["theme"], x["theme"]), x["mult"]) for x in ms)))
+        else:
+            L.append("- 本期选材倾向：无显著升温题材，按 v4.7.3 原有口径排序。")
+    L.append("- 待观察（不自动改分）：变量需连续 3 天同向 + 样本够 + 人工确认后才回写权重，"
+             "本次不调整任何打分参数。")
+    L.append("")
+    return L
+
+
 def report(res: dict) -> str:
-    """新剧清单报告：按 drama-release-priority 的输出口径（S≤3、每部给曝光量、测水看哪个数）。"""
+    """新剧清单报告（drama-release-priority v4.7.3 输出口径）。"""
     rows = res.get("rows") or []
     m = res.get("meta") or {}
     c = m.get("counts") or {}
     L = []
-    L.append("# 找新剧清单（131 天题材×剧场口径）")
+    L.append("# 找新剧清单（drama-release-priority v4.7.3 口径）")
     L.append("")
-    L.append("口径：drama-release-priority v4.5 可自动化部分 · 新剧 = 上线 %s 天内且与出单库无交叉；"
-             "题材×剧场矩阵取命中题材最高两个均额之和，饱和曲线归一；官方热榜命中 +2。"
-             % (m.get("days") or 14))
-    L.append("分级：元数据预评分 ≥8=S / 6-7=A / 4-5=B+ / <4=放弃。"
-             "台词层（55%）与 HSD 画面层（8%）需本地 ASR/抽帧人工判读，未回填前只作预筛。")
+    L.append("口径：drama-release-priority v4.7.3 · 新剧 = 上线 %s 天内且与出单库无交叉；"
+             "题材×剧场矩阵 matrix_v2（20 剧场 × 15 题材）；"
+             "l2_rel = 命中题材 exp 前二和 ÷ 剧场题材 exp 均值 ×100，饱和曲线 100×(1−e^(−l2_rel/200))；"
+             "官方热榜命中 +2。" % (m.get("days") or 14))
+    L.append("分级：元数据预评分 ≥8=S / 6-7=A / 4-5=B+ / <4=放弃；"
+             "NetShort 单独 S 线 %.1f（v4.7.3 等效 72→78），未达 S 记 A 按「非 S 弃用」不发布；"
+             "重生仅风险标注、正常参排（v4.5.1）。" % NETSHORT_S_LINE)
+    L.append("台词层（55%）与 HSD 画面层（8%）需本地 ASR/抽帧人工判读，未回填前只作预筛。")
     L.append("")
+    L += _discovery_md(m)
     L.append("## 一、数据结构与口径")
     L.append("")
     L.append("- 剧场：" + "、".join("%s %d" % (k, v) for k, v in (m.get("theaters") or {}).items()))
     L.append("- 新剧 %d 部：S %d · A %d · B+ %d · 放弃 %d；跨剧场去重 %d；非英文剔除 %d"
              % (m.get("total") or 0, c.get("S", 0), c.get("A", 0), c.get("B+", 0),
                 c.get("放弃", 0), m.get("dup_merged") or 0, m.get("dropped_lang") or 0))
-    L.append("- 过滤：超窗口 %d · 无上线日期 %d · 未来日期 %d · 低价值剧场 %d · "
-             "老剧复投 %d · 重生标题否决 %d"
+    L.append("- 过滤：超窗口 %d · 无上线日期 %d · 未来日期 %d · 低价值剧场 %d · 老剧复投 %d · 重生标注 %d%s"
              % (m.get("dropped_old") or 0, m.get("dropped_nodate") or 0,
                 m.get("dropped_future") or 0, m.get("dropped_low_value") or 0,
-                len(m.get("republish") or []), len(m.get("reborn_vetoed") or [])))
+                len(m.get("republish") or []), m.get("reborn_flagged_count") or 0,
+                "（旧口径标题剔除 %d）" % len(m.get("reborn_vetoed") or []) if m.get("reborn_veto") else ""))
+    L.append("- NetShort 单独 S 线：预评分 ≥%.1f 才评 S；非 S 的 NetShort %d 部按「非 S 弃用」不发布（v4.7.3）。"
+             % (NETSHORT_S_LINE, m.get("netshort_non_s") or 0))
+    L.append("- 题材矩阵：%s" % (m.get("matrix_source") or ""))
     L.append("- 官方热榜：%d 部（生成 %s%s）"
              % (m.get("hotlist_count") or 0, m.get("hotlist_generated") or "—",
                 "，沿用缓存" if m.get("hotlist_degraded") else ""))
-    if m.get("republish"):
-        L.append("- 复投不参与新剧评选：" + "；".join(
-            "%s（%d 单 ¥%s）" % (x["name"], x["orders"], x["amount"])
-            for x in m["republish"][:6]) + ("…等 %d 部" % len(m["republish"]) if len(m["republish"]) > 6 else ""))
     L.append("")
-    L.append("## 二、首投建议（S 级最多 3 部）")
+    L.append("## 二、复投清单（已出单 → 直接复投，不参与新剧评选）")
+    L.append("")
+    if m.get("republish"):
+        L.append("| 剧 | 剧场 | 已出单 | 金额 |")
+        L.append("|---|---|---|---|")
+        for x in (m["republish"] or [])[:20]:
+            L.append("| %s | %s | %d 单 | $%s |" % (x["name"], x.get("theater", "—"),
+                                                    x["orders"], x["amount"]))
+        if len(m["republish"]) > 20:
+            L.append("| …等 %d 部 | | | |" % (len(m["republish"]) - 20))
+    else:
+        L.append("无")
+    L.append("")
+    L.append("## 三、首投建议（S 级最多 3 部）")
     L.append("")
     sel = [r for r in rows if r["grade"] == "S"]
     if not sel:
@@ -392,22 +788,37 @@ def report(res: dict) -> str:
             L.append("其余 S 级备选：" + "、".join(x["name"] for x in sel[3:12])
                      + ("…等 %d 部" % (len(sel) - 3) if len(sel) > 12 else ""))
     L.append("")
-    L.append("## 三、A 级（次发测水）")
+    L.append("## 四、A 级（次发测水）")
     _table(L, [r for r in rows if r["grade"] == "A"], 20)
-    L.append("## 四、B+ 备选（小量测）")
+    L.append("## 五、B+ 备选（小量测）")
     _table(L, [r for r in rows if r["grade"] == "B+"], 15)
-    L.append("## 五、一票否决与风险")
+    L.append("## 六、风险标注（重生 / NetShort / 低价值剧场）")
     L.append("")
-    if m.get("reborn_vetoed"):
-        L.append("- 重生标题否决 %d 部：" % len(m["reborn_vetoed"]) + "、".join(
-            x["name"] for x in m["reborn_vetoed"][:10]))
-        L.append("- ⚠ 标题正则拦不住漏检（历史 1207/1208 各漏 3/1 部 S 级），投放前仍须扫台词全文核上下文。")
+    rf = m.get("reborn_flagged") or []
+    if rf:
+        L.append("- 重生风险标注 %d 部（v4.5.1：正常参排、不划掉不降级，投不投由用户定）：%s。"
+                 % (len(rf), "、".join("%s（%s）" % (x["name"], x.get("evidence", "")) for x in rf[:10])
+                    + ("…等" if len(rf) > 10 else "")))
     else:
-        L.append("- 本次标题层未命中重生关键词；仍需人工核台词（历史有 S 级漏检）。")
+        L.append("- 本次标题/简介未命中重生关键词；投放前仍可人工核台词。")
+    if m.get("reborn_veto") and m.get("reborn_vetoed"):
+        L.append("- ⚠ 旧口径（reborn_veto=true）已标题剔除 %d 部：%s —— 与 v4.5.1 冲突，建议关闭。"
+                 % (len(m["reborn_vetoed"]), "、".join(x["name"] for x in m["reborn_vetoed"][:8])))
+    if m.get("netshort_non_s"):
+        L.append("- NetShort 非 S 弃用 %d 部：S 线等效 72→78，预评分 ≥%.1f 才发布（v4.7.3）。"
+                 % (m.get("netshort_non_s") or 0, NETSHORT_S_LINE))
     if m.get("dropped_low_value"):
         L.append("- 低价值剧场剔除 %d 部（dramawave RPM 0.01 / moboreels 客单 $1.4）。" % m["dropped_low_value"])
+    fr = m.get("freshness") or {}
+    hot_fr = sorted(((t, v) for t, v in fr.items() if v >= 1.3), key=lambda x: -x[1])[:5]
+    cold_fr = sorted(((t, v) for t, v in fr.items() if v <= 0.7), key=lambda x: x[1])[:3]
+    if hot_fr or cold_fr:
+        L.append("- 题材新鲜度（v4.7.2，看板首现日口径，仅观察不加分）："
+                 + ("升温 " + "、".join("%s %.2fx" % (THEME_CN.get(t, t), v) for t, v in hot_fr) if hot_fr else "")
+                 + ("；降温 " + "、".join("%s %.2fx" % (THEME_CN.get(t, t), v) for t, v in cold_fr) if cold_fr else "")
+                 + "。")
     L.append("")
-    L.append("## 六、测水看什么 / 数据局限")
+    L.append("## 七、测水看什么 / 数据局限")
     L.append("")
     L.append("- 首发 S 级看 **RPM(仅归因) ≥ 0.4** 才加量；0.15-0.4 维持；< 0.05 停。客单价 < $10 不算成功。")
     L.append("- 新剧本身无长尾可借，两个 RPM 口径接近；但本地订单接口不带曝光字段，**无法计算 RPM**，"
@@ -415,6 +826,7 @@ def report(res: dict) -> str:
     L.append("- 题材×剧场矩阵含长尾单，绝对值偏高，**同剧场内相对排序可用**，不能跨剧场比绝对金额。")
     L.append("- 题材分最高 ≠ 能剪出料：画面 HSD 与台词钩子需人工判读正片（工具只做元数据预筛）。")
     L.append("- 广场的上线时间可能因平台重新上架被重置；未来日期按 -1 天容差纳入，异常请人工复核。")
+    L.append("- 题材新鲜度为看板逐日订单「首现日」口径近似（first_day），只作观察。")
     L.append("")
     return "\n".join(L)
 
