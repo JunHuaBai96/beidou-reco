@@ -209,10 +209,11 @@ function toMarkdown(rows, mode) {
         .map(x => String(x ?? "").replace(/\|/g, "/")).join(" | ") + " |").join("\n");
   }
   if (mode === "new") {
-    const head = ["序", "剧", "剧场", "上线", "剧龄", "题材", "题材分", "预评分", "等级", "建议曝光", "依据"];
+    const head = ["序", "剧", "剧场", "上线", "剧龄", "题材", "新鲜度", "题材分", "预评分", "等级", "建议曝光", "依据"];
     return "| " + head.join(" | ") + " |\n|" + head.map(() => "---").join("|") + "|\n" +
       rows.map(r => "| " + [r.rank, r.name, r.theater, r.pub || "—", r.age_days + "天",
-        (r.themes || []).join("、"), r.l2, r.score, r.grade, r.action, (r.notes || []).join("；")]
+        (r.themes || []).join("、"), r.fresh != null ? r.fresh + "x" : "—",
+        r.l2, r.score, r.grade, r.action, (r.notes || []).join("；")]
         .map(x => String(x ?? "").replace(/\|/g, "/")).join(" | ") + " |").join("\n");
   }
   const head = ["剧目", "上线", "类型", "题材", "剧场", "推广", "推荐理由", "优先级"];
@@ -225,8 +226,8 @@ async function exportCsv(mode) {
   const rows = mode === "reco" ? state.recoRows : mode === "scout" ? state.scoutRows : mode === "new" ? state.newRows : state.assignRows;
   let cols, headers, fname;
   if (mode === "new") {
-    cols = ["rank", "name", "theater", "pub", "age_days", "themes", "l2", "score", "grade", "action", "notes"];
-    headers = ["序", "剧", "剧场", "上线", "剧龄天", "题材", "题材分", "预评分", "等级", "建议曝光", "依据"];
+    cols = ["rank", "name", "theater", "pub", "age_days", "themes", "fresh", "l2", "score", "grade", "action", "notes"];
+    headers = ["序", "剧", "剧场", "上线", "剧龄天", "题材", "新鲜度", "题材分", "预评分", "等级", "建议曝光", "依据"];
     fname = "找新剧_";
   } else if (mode === "scout") {
     cols = ["rank", "name", "theater", "bl", "ep", "lock", "share", "promoter", "score", "grade", "hook", "orders", "order_amount", "notes"];
@@ -374,11 +375,23 @@ function renderNew(data) {
   $("#newInfo").textContent = rows.length
     ? `共 ${rows.length} 部：S ${c.S || 0} · A ${c.A || 0} · B+ ${c["B+"] || 0} · 放弃 ${c["放弃"] || 0}`
     : "";
+  let discLine = "";
+  const disc = m.discovery || {};
+  if (disc.available) {
+    const r = (disc.totals || {}).recent || {}, p = (disc.totals || {}).prev || {};
+    const pct = p.orders ? ((r.orders - p.orders) / p.orders * 100).toFixed(1) : "0.0";
+    const up = (disc.themes || []).filter(x => x.mult >= 1.2).slice(0, 3).map(x => `${esc(x.theme)} ${x.mult}x`);
+    discLine = `<br/><span class="muted">变量发现：近${esc(disc.recent_days || 7)}天订单 ${esc(r.orders || 0)} vs 前${esc(disc.recent_days || 7)}天 ${esc(p.orders || 0)}（${pct >= 0 ? "+" : ""}${esc(pct)}%）` +
+      (up.length ? `；升温题材 ${esc(up.join("、"))}` : "") + `</span>`;
+  }
   $("#newMeta").innerHTML =
     `上线窗口 ${esc(m.days || 14)} 天；新剧 ${esc(m.total || 0)} 部；跨剧场去重 ${esc(m.dup_merged || 0)} 部；` +
     `超窗口 ${esc(m.dropped_old || 0)} · 无上线日期 ${esc(m.dropped_nodate || 0)} · 低价值剧场 ${esc(m.dropped_low_value || 0)} · ` +
-    `已出单复投 ${(m.republish || []).length} 部 · 重生标题否决 ${(m.reborn_vetoed || []).length} 部` +
-    `<br/>题材矩阵：${esc(m.matrix_source || "131 天全量")}；官方热榜 ${esc(m.hotlist_count || 0)} 部${m.hotlist_degraded ? "（缓存）" : ""}` +
+    `已出单复投 ${(m.republish || []).length} 部 · 重生标注 ${(m.reborn_flagged || []).length} 部` +
+    (m.reborn_veto ? `（旧口径剔除 ${(m.reborn_vetoed || []).length} 部）` : "") +
+    ` · NetShort 非 S 弃用 ${esc(m.netshort_non_s || 0)} 部（S 线 ${esc(m.netshort_s_line || 8.7)}）` +
+    `<br/>题材矩阵：${esc(m.matrix_source || "matrix_v2（20 剧场 × 15 题材）")}；官方热榜 ${esc(m.hotlist_count || 0)} 部${m.hotlist_degraded ? "（缓存）" : ""}` +
+    discLine +
     `<br/><span class="muted">${esc(m.rpm_note || "")}</span>` +
     ((m.errors || []).length ? `<br/><span style="color:var(--warn)">注意：${esc(m.errors.join("；"))}</span>` : "") +
     ((m.republish || []).length ? `<br/><span class="muted">复投不参与新剧：${esc(m.republish.slice(0, 5).map(x => x.name).join("、"))}${m.republish.length > 5 ? " 等" : ""}</span>` : "");
@@ -394,12 +407,12 @@ function renderNew(data) {
     </tr></thead><tbody>` + rows.map(r => `<tr>
       <td>${esc(r.rank)}</td>
       <td class="name">${r.hot ? `<span class="gtag hot-tag">🔥热榜</span> ` : ""}${esc(r.name)}` +
-        `${r.reborn_flag ? `<div class="muted" style="color:var(--warn)">⚠重生标记</div>` : ""}` +
+        `${r.reborn_flag ? `<div class="muted" style="color:var(--warn)" title="${esc(r.reborn_evidence || "")}">⚠重生标注（不否决）</div>` : ""}` +
         `${(r.also_on || []).length ? `<div class="muted">另在 ${esc(r.also_on.join("、"))}</div>` : ""}</td>
       <td>${esc(r.theater)}${r.rpm_ref != null ? `<div class="muted">RPM ${esc(r.rpm_ref)}</div>` : ""}</td>
       <td>${esc(r.pub || "—")}<div class="muted">${esc(r.type || "")}</div></td>
       <td>${esc(r.age_days)}天</td>
-      <td>${tagsHtml(r.themes)}</td>
+      <td>${tagsHtml(r.themes)}${r.fresh != null && r.fresh >= 1.3 ? `<div class="muted">新鲜度 ${esc(r.fresh)}x</div>` : ""}</td>
       <td>${esc(r.l2)}${r.l2_raw != null ? `<div class="muted">$${esc(r.l2_raw)}</div>` : ""}</td>
       <td>${esc(r.promoter ?? "—")}</td>
       <td>${esc(r.score)}</td>
@@ -466,7 +479,7 @@ async function copyNewReport() {
     const r = await api.post("/api/scout-new-report", {});
     if (!r.ok) return alert(r.error || "生成报告失败");
     await navigator.clipboard.writeText(r.md);
-    flash("找新剧报告已复制到剪贴板（六节结构）");
+    flash("找新剧报告已复制到剪贴板（含变量发现/自更新决定）");
   } catch (e) { alert("复制报告失败：" + (e.message || e)); }
 }
 
