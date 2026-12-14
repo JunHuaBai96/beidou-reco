@@ -201,10 +201,11 @@ function toMarkdown(rows, mode) {
         .map(x => String(x ?? "").replace(/\|/g, "/")).join(" | ") + " |").join("\n");
   }
   if (mode === "scout") {
-    const head = ["排序", "剧", "平台", "BL?", "集数", "锁点", "分成%", "推广", "分", "等级", "核心钩子", "出单", "依据"];
+    const head = ["排序", "剧", "平台", "题材分", "题材", "新鲜度", "BL?", "集数", "分成%", "推广", "分", "等级", "建议", "核心钩子", "出单", "依据"];
     return "| " + head.join(" | ") + " |\n|" + head.map(() => "---").join("|") + "|\n" +
-      rows.map(r => "| " + [r.rank, r.name, r.theater, r.bl ? "是" : "—", r.ep || "—", r.lock || "—",
-        r.share || "—", r.promoter || "—", r.score, r.grade, r.hook,
+      rows.map(r => "| " + [r.rank, r.name, r.theater, r.l2 ?? "—", (r.themes || []).join("、"),
+        r.fresh != null ? r.fresh + "x" : "—", r.bl ? "是" : "—", r.ep || "—",
+        r.share || "—", r.promoter || "—", r.score, r.grade, r.action || "—", r.hook,
         r.orders ? r.orders + " 单 ¥" + r.order_amount : "—", (r.notes || []).join("；")]
         .map(x => String(x ?? "").replace(/\|/g, "/")).join(" | ") + " |").join("\n");
   }
@@ -230,8 +231,8 @@ async function exportCsv(mode) {
     headers = ["序", "剧", "剧场", "上线", "剧龄天", "题材", "新鲜度", "题材分", "预评分", "等级", "建议曝光", "依据"];
     fname = "找新剧_";
   } else if (mode === "scout") {
-    cols = ["rank", "name", "theater", "bl", "ep", "lock", "share", "promoter", "score", "grade", "hook", "orders", "order_amount", "notes"];
-    headers = ["排序", "剧", "平台", "BL?", "集数", "锁点", "分成%", "推广", "预评分", "等级", "核心钩子", "出单数", "出单额", "依据"];
+    cols = ["rank", "name", "theater", "l2", "l2_rel", "themes", "fresh", "bl", "ep", "lock", "share", "promoter", "score", "grade", "action", "hook", "orders", "order_amount", "hot_src", "reborn_evidence", "notes"];
+    headers = ["排序", "剧", "平台", "题材分", "题材rel", "题材", "新鲜度", "BL?", "集数", "锁点", "分成%", "推广", "预评分", "等级", "建议", "核心钩子", "出单数", "出单额", "热榜来源", "重生证据", "依据"];
     fname = "找剧清单_";
   } else if (mode === "reco") {
     cols = ["group", "name", "pub", "type", "tags", "theater", "promoter", "reason", "priority"];
@@ -274,11 +275,27 @@ function renderScout(data) {
     ? `共 ${rows.length} 部：S ${c.S || 0} · A ${c.A || 0} · B+ ${c["B+"] || 0} · 放弃 ${c["放弃"] || 0}` +
       (m.manual_applied ? `（人工回填 ${m.manual_applied} 部）` : "")
     : "";
+  let discLine = "";
+  const disc = m.discovery || {};
+  if (disc.available) {
+    const r = (disc.totals || {}).recent || {}, p = (disc.totals || {}).prev || {};
+    const pct = p.orders ? ((r.orders - p.orders) / p.orders * 100).toFixed(1) : "0.0";
+    const up = (disc.themes || []).filter(x => x.mult >= 1.2).slice(0, 3).map(x => `${esc(x.theme)} ${x.mult}x`);
+    const hcx = disc.hot_cross || {};
+    const hxLine = hcx.available
+      ? `；飞书剧单 榜上 ${esc((hcx.on || {}).n || 0)} 部（部均 ${esc((hcx.on || {}).orders_per || 0)} 单）vs 榜下 ${esc((hcx.off || {}).n || 0)} 部（部均 ${esc((hcx.off || {}).orders_per || 0)} 单）`
+      : "";
+    discLine = `<br/><span class="muted">变量发现：近${esc(disc.recent_days || 7)}天订单 ${esc(r.orders || 0)} vs 前${esc(disc.recent_days || 7)}天 ${esc(p.orders || 0)}（${pct >= 0 ? "+" : ""}${esc(pct)}%）` +
+      (up.length ? `；升温题材 ${esc(up.join("、"))}` : "") + hxLine + `</span>`;
+  }
   const theaters = Object.entries(m.theaters || {}).map(([k, v]) => `${esc(k)} ${v}`).join(" · ");
   $("#scoutMeta").innerHTML =
     `数据源剧场：${theaters || "—"}；跨剧场去重 ${m.dup_merged || 0} 部；非英文剔除 ${m.dropped_lang || 0} 部；` +
-    `硬排除（ReelShort）${(m.excluded || []).length} 部` +
-    `<br/>官方热榜：命中 ${m.hotlist_count || 0} 部（生成 ${esc(m.hotlist_generated || "—")}${m.hotlist_degraded ? "，沿用缓存" : ""}）` +
+    `硬排除（ReelShort）${(m.excluded || []).length} 部；低价值剧场砍 ${esc(m.dropped_low_value || 0)} 部` +
+    `<br/>官方热榜 ${esc(m.hotlist_count || 0)} 部（生成 ${esc(m.hotlist_generated || "—")}${m.hotlist_degraded ? "，沿用缓存" : ""}）；飞书每日剧单 ${esc(m.feishu_hot_total || 0)} 个剧名（命中 ${esc(m.feishu_hot_count || 0)} 部）` +
+    `；重生标注 ${esc(m.reborn_flagged_count || 0)} 部（不否决）；NetShort 非 S 弃用 ${esc(m.netshort_non_s || 0)} 部（S 线 ${esc(m.netshort_s_line || 8.7)}）` +
+    `<br/>题材矩阵：${esc(m.matrix_source || "matrix_v2（20 剧场 × 15 题材）")}` + discLine +
+    `<br/><span class="muted">${esc(m.rpm_note || "本地订单无曝光字段，剧场 RPM 仅参考基线，不能当收益预测")}</span>` +
     ((m.errors || []).length ? `<br/><span style="color:var(--warn)">注意：${esc(m.errors.join("；"))}</span>` : "") +
     ((m.excluded || []).length ? `<br/><span class="muted">硬排除：${esc((m.excluded || []).slice(0, 6).map(e => e.name).join("、"))}${(m.excluded || []).length > 6 ? " 等" + m.excluded.length + " 部" : ""}</span>` : "");
 
@@ -288,17 +305,21 @@ function renderScout(data) {
     return;
   }
   t.innerHTML = `<thead><tr>
-      <th>#</th><th>剧</th><th>平台</th><th>BL?</th><th>集数</th><th>锁点</th>
-      <th>分成%</th><th>推广</th><th>分</th><th>等级</th><th>核心钩子</th><th>出单</th><th>素材</th><th>依据</th>
+      <th>#</th><th>剧</th><th>平台</th><th>题材分</th><th>BL?</th><th>集数</th><th>锁点</th>
+      <th>分成%</th><th>推广</th><th>分</th><th>等级</th><th>建议</th><th>核心钩子</th><th>出单</th><th>素材</th><th>依据</th>
     </tr></thead><tbody>` + rows.map(r => `<tr>
       <td>${esc(r.rank)}</td>
-      <td class="name">${r.hot ? `<span class="gtag hot-tag">🔥热榜</span> ` : ""}${esc(r.name)}${(r.also_on || []).length ? `<div class="muted">另在 ${esc(r.also_on.join("、"))}</div>` : ""}${r.pub ? `<div class="muted">上线 ${esc(r.pub)}</div>` : ""}</td>
-      <td>${esc(r.theater)}${r.rpc != null ? `<div class="muted">$${esc(r.rpc)}</div>` : ""}</td>
+      <td class="name">${r.hot ? `<span class="gtag hot-tag" title="${esc((r.hot_src || []).join("+") || "热榜")}">🔥热榜</span> ` : ""}${esc(r.name)}` +
+        `${r.reborn_flag ? `<div class="muted" style="color:var(--warn)" title="${esc(r.reborn_evidence || "")}">⚠重生标注（不否决）</div>` : ""}` +
+        `${(r.also_on || []).length ? `<div class="muted">另在 ${esc(r.also_on.join("、"))}</div>` : ""}${r.pub ? `<div class="muted">上线 ${esc(r.pub)}</div>` : ""}</td>
+      <td>${esc(r.theater)}${r.rpc != null ? `<div class="muted">$${esc(r.rpc)}</div>` : ""}${r.rpm_ref != null ? `<div class="muted">RPM ${esc(r.rpm_ref)}</div>` : ""}</td>
+      <td>${esc(r.l2 ?? "—")}${r.l2_raw != null ? `<div class="muted">$${esc(r.l2_raw)}</div>` : ""}${(r.tags || []).length ? `<div class="muted">${esc((r.themes || r.tags).slice(0, 2).join("、"))}</div>` : ""}${r.fresh != null && r.fresh >= 1.3 ? `<div class="muted">新鲜度 ${esc(r.fresh)}x</div>` : ""}</td>
       <td>${r.bl ? `<span class="gtag">BL${r.app === "yourchannel_drama" ? "⚠YC" : ""}</span>` : "—"}</td>
       <td>${esc(r.ep ?? "—")}</td><td>${esc(r.lock ?? "—")}</td><td>${esc(r.share ?? "—")}</td>
       <td>${esc(r.promoter ?? "—")}</td>
       <td>${esc(r.score)}${r.manual ? `<div class="muted">人工</div>` : ""}</td>
       <td><span class="grade ${GRADE_CLS[r.grade] || "gx"}" title="${esc(r.grade_why || "")}">${esc(r.grade)}</span></td>
+      <td>${esc(r.action || "—")}</td>
       <td>${esc(r.hook || "—")}</td>
       <td>${r.orders ? `${r.orders} 单<br/><span class="muted">¥${esc(r.order_amount)}</span>` : "—"}</td>
       <td>${(r.stock || []).length ? esc(r.stock.map(x => x.group.split("|").pop() + " " + x.eps + "集").join("、")) : "无"}</td>
@@ -361,7 +382,7 @@ async function copyScoutReport() {
     const r = await api.post("/api/scout-report", {});
     if (!r.ok) return alert(r.error || "生成报告失败");
     await navigator.clipboard.writeText(r.md);
-    flash("找剧报告已复制到剪贴板（六节结构）");
+    flash("找剧报告已复制到剪贴板（含变量发现/自更新决定）");
   } catch (e) { alert("复制报告失败：" + (e.message || e)); }
 }
 
