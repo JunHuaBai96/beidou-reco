@@ -29,7 +29,7 @@ from core.mcp import DEFAULT_URL, Mcp, McpError
 from core.sources import Feishu
 
 APP_NAME = "北斗短剧素材推荐助手"
-VERSION = "1.6.0"
+VERSION = "1.7.0"
 DEFAULT_PORT = 18765
 
 APP_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "BeidouReco")
@@ -407,7 +407,7 @@ class Handler(BaseHTTPRequestHandler):
         return {"ok": True, "md": SC.report(S.scout_last)}
 
     def _scout_new(self, body: dict) -> dict:
-        """找新剧（v1.6.0）：上线时间窗 + 出单交叉 + 题材×剧场矩阵 + 热榜。"""
+        """找新剧（v1.7.0，drama-release-priority v4.7.3）：上线时间窗 + 出单交叉 + 题材×剧场矩阵 + 热榜。"""
         if not S.ctx and not S.load_cache(24 * 3600):
             return {"ok": False, "error": "请先拉取数据"}
         if not (S.ctx.get("plaza") or {}):
@@ -418,14 +418,15 @@ class Handler(BaseHTTPRequestHandler):
         return {"ok": True, **res}
 
     def _scout_new_grade(self, body: dict) -> dict:
-        """找新剧人工回填：六判据 0-2 ×6，与找剧页共用解析/分级。"""
+        """找新剧人工回填：六判据 0-2 ×6，按 v4.7.3 口径（含 NetShort S 线）重新分级。"""
         if not S.scout_new_last:
             return {"ok": False, "error": "请先生成找新剧清单，再回填人工评分"}
+        from core import newdrama as ND
         scores, bad = SC.parse_manual_scores(body.get("text") or "")
         if not scores:
             return {"ok": False, "error": "没有解析到有效评分行。格式：每行「剧名 分 分 分 分 分 分」（6 个 0-2 整数）"
                     + ("；非法行：%s" % "、".join(x[:30] for x in bad[:3]) if bad else "")}
-        n = SC.apply_manual(S.scout_new_last, scores)
+        n = ND.apply_manual(S.scout_new_last, scores)
         return {"ok": True, "applied": n, "bad_lines": bad,
                 "rows": S.scout_new_last["rows"], "meta": S.scout_new_last["meta"]}
 
