@@ -1,7 +1,19 @@
 # -*- coding: utf-8 -*-
 """找剧引擎：从已拉取的多源数据里筛「适合做高光切片」的爆款潜质剧，S/A/B+ 分级。
 
-迁移自 skill「viral-drama-scout v3.7」中可自动化的部分，口径保持一致：
+v1.8.0 起叠加 drama-release-priority v4.7.3 口径（与 ④ 找新剧共享同一套函数，
+题材层听 drama-release-priority 的 131 天 matrix_v2，切片层仍听 viral-drama-scout）：
+
+- 题材×剧场变现层：接入 assets/matrix_v2.json 的 L2 饱和归一分（100×(1−e^(−l2_rel/200))），
+  替换旧的「平台客单锚点 + genre 标签」粗口径；元信息/表格显示题材分与 rel。
+- 官方热榜 + 飞书每日爆款剧单命中同样 +2（同一部不重复加），来源标 hot_src。
+- 重生（v4.5.1）：只做风险标注、正常参排，不划掉不降级；保留旧口径开关（默认关）。
+- NetShort 单独 S 线（v4.7.3）：12 分制等效 8.7，未达 S 记 A 且标「非 S 弃用」。
+- 低价值剧场（dramawave/moboreels）：默认砍。
+- 题材新鲜度（v4.7.2）：仅观察、不参与打分；变量发现（Step -1/-2）在报告开头给
+  【今日变量发现】【自更新决定】两节——复用 newdrama 的实现，口径完全一致。
+
+原有 viral-drama-scout v3.7 六判据内容主轴与全部交互/流程保持不变：
 
 - 第一原则：只做高光切片，不做混剪——单点爆发、3 秒见冲突、脱离前情独立成立。
 - 铁律 2（硬排除）：ReelShort 实测 0 单（4 部爆款剧单全零），直接砍。
@@ -118,13 +130,24 @@ def scout(ctx, only_english: bool = True) -> dict:
     plaza = ctx.get("plaza") or {}
     orders = ctx.get("orders") or {}
     lidx = _lib_index(ctx)
+    # v1.8.0：复用 ④ 找新剧的同口径函数（题材矩阵/飞书剧单/重生/新鲜度/变量发现），
+    # 延迟 import 避免模块循环（newdrama 顶层 from . import scout as SC）。
+    from . import newdrama as ND
     from . import hotlist as H
     hkeys = H.hot_keys(ctx.get("hotlist"))
     hl_info = ctx.get("hotlist") or {}
+    fh = ND._feishu_hot(ctx)
+    fresh = ND._freshness(ctx)
     meta = {"theaters": {}, "dropped_lang": 0, "excluded": [], "dup_merged": 0,
             "only_english": bool(only_english), "errors": list(ctx.get("errors") or []),
             "hotlist_count": len(hkeys), "hotlist_degraded": bool(hl_info.get("degraded")),
-            "hotlist_generated": hl_info.get("generated")}
+            "hotlist_generated": hl_info.get("generated"),
+            "skill_version": "v4.7.3", "scout_version": "v1.8.0",
+            "matrix_source": "drama-release-priority v4.7.3 / matrix_v2（20 剧场 × 15 题材，131 天全量）",
+            "feishu_hot_total": fh.get("total") or 0, "feishu_hot_count": 0,
+            "reborn_flagged": [], "dropped_low_value": 0,
+            "netshort_non_s": 0, "netshort_s_line": ND.NETSHORT_S_LINE,
+            "freshness_recent_days": ND.FRESH_DAYS}
 
     # 1) 收集 + 跨剧场去重（同一剧保留客单最高的平台，其余记 also_on）
     best = {}
@@ -156,12 +179,15 @@ def scout(ctx, only_english: bool = True) -> dict:
                     keep["also_on"].append(a)
             best[k] = keep
 
-    # 2) 硬排除（铁律 2）→ 放弃名单
+    # 2) 硬排除（铁律 2）+ 低价值剧场（drama-release-priority v4.7.3）→ 放弃名单
     rows, excluded = [], []
     for k, c in best.items():
         if c["app"] in HARD_EXCLUDE:
             excluded.append({"name": c["name"], "app": c["app"],
                              "reason": HARD_EXCLUDE[c["app"]]})
+            continue
+        if c["app"] in ND.LOW_VALUE:
+            meta["dropped_low_value"] += 1
             continue
         rows.append(c)
 
@@ -169,7 +195,8 @@ def scout(ctx, only_english: bool = True) -> dict:
     for c in rows:
         r = c["raw"]
         name = c["name"]
-        tags = G.genre_of(name)
+        app = c["app"]
+        tags = G.genre_of(name, summary=(r.get("description") or ""))
         desc = r.get("description") or ""
         ep = _int(r.get("episode_count"))
         lock = _int(r.get("locked_point")) or None
@@ -179,15 +206,35 @@ def scout(ctx, only_english: bool = True) -> dict:
         oc = _int(o.get("count"))
         bl = _is_bl(tags, name, desc)
         loss, loss_hit = _first_person_loss(desc)
-        hot = G.n3(name) in hkeys
+        # v1.8.0：题材×剧场矩阵 L2（drama-release-priority v4.7.3 口径）
+        themes = ND._themes(name, desc, tags)
+        themes_sorted = sorted(themes, key=lambda t: -ND._tval(app, t))
+        l2, l2_raw, l2_rel = ND._l2(app, themes)
+        # 热榜：官方热榜 + 飞书每日爆款剧单（同一部不重复加，来源可追溯）
+        hot_off = G.n3(name) in hkeys
+        hot_fs = ND._feishu_hit(name, fh)
+        hot = hot_off or hot_fs
+        hot_src = [x for x, ok in (("官方热榜", hot_off), ("飞书剧单", hot_fs)) if ok]
+        # 重生（v4.5.1）：只标注、不否决
+        mt = ND.REBORN_RE.search(name)
+        md = ND.REBORN_RE.search(desc[:1500]) if not mt else None
+        reborn_ev = ("标题：" + mt.group(0)) if mt else (("简介：" + md.group(0)) if md else "")
+        if reborn_ev:
+            meta["reborn_flagged"].append({"name": name, "evidence": reborn_ev})
 
         pts, notes = 0.0, []
         if hot:
             pts += HOTLIST_BONUS
-            notes.append(HOTLIST_NOTE + "（剧场官方热榜推荐）")
-        p_pts, p_note = _PLATFORM_PTS.get(c["app"], (1.0, "平台客单未标定"))
+            notes.append(HOTLIST_NOTE + "（%s）" % "+".join(hot_src))
+        p_pts, p_note = _PLATFORM_PTS.get(app, (1.0, "平台客单未标定"))
         pts += p_pts
         notes.append("平台 %s" % p_note)
+        # 题材×剧场变现分（matrix_v2 饱和归一，占 3 分权重）
+        pts += min(3.0, l2 / 100.0 * 3.0)
+        notes.append("题材×剧场 %s：%.0f 分（%s）" % (
+            G.APP2NAME.get(app, app), l2,
+            "、".join("%s $%.0f" % (ND.THEME_CN.get(t, t), ND._tval(app, t))
+                     for t in themes_sorted[:3]) or "未命中矩阵题材"))
 
         if ep >= 60:
             pts += 2.0
@@ -232,15 +279,31 @@ def scout(ctx, only_english: bool = True) -> dict:
             pts += 1.0
             notes.append("已出单 %d 单" % oc)
 
+        if reborn_ev:
+            notes.append("⚠重生风险标注（%s；v4.5.1 不否决，正常参排）" % reborn_ev)
+        # 题材新鲜度（观察项，不加分）
+        fresh_val, fresh_theme = None, ""
+        if themes:
+            ft = max(themes, key=lambda t: fresh.get(t) or 0)
+            fv = fresh.get(ft)
+            if fv:
+                fresh_val, fresh_theme = fv, ft
+
         total = round(pts, 1)
         score = min(12.0, max(0.0, total))
         row = {
-            "name": name, "app": c["app"],
-            "theater": G.APP2NAME.get(c["app"], c["app"]),
-            "rpc": RPC_ANCHOR.get(c["app"]),
+            "name": name, "app": app,
+            "theater": G.APP2NAME.get(app, app),
+            "rpc": RPC_ANCHOR.get(app),
             "ep": ep or None, "lock": lock, "share": share, "promoter": pro or None,
             "pub": (r.get("publish_at") or "")[:10],
-            "tags": tags, "bl": bl, "hot": hot,
+            "tags": tags, "bl": bl, "hot": hot, "hot_src": hot_src,
+            # v1.8.0 skill 口径新增字段
+            "themes": [ND.THEME_CN.get(t, t) for t in themes_sorted[:4]],
+            "l2": l2, "l2_raw": l2_raw, "l2_rel": l2_rel,
+            "rpm_ref": ND.THEATER_RPM.get(app),
+            "reborn_flag": bool(reborn_ev), "reborn_evidence": reborn_ev,
+            "fresh": fresh_val, "fresh_theme": ND.THEME_CN.get(fresh_theme, fresh_theme) if fresh_theme else "",
             "crit": [None] * 6,          # 六判据人工分（None=未人工判读）
             "manual": False,
             "score": score,
@@ -253,14 +316,18 @@ def scout(ctx, only_english: bool = True) -> dict:
                 {"group": x["group"], "eps": x["eps"]}
                 for x in (lidx.get(G.n3(name)) or []) if x["eps"] > 0][:3],
         }
-        grade, why = _grade(score, row)
+        grade, why = ND._grade_new(score, app, hot)
+        if app == "netshort" and grade != "S":
+            notes.append("NetShort 非 S 弃用（v4.7.3：S 线等效 72→78，预评分至少 %.1f 才发布）"
+                         % ND.NETSHORT_S_LINE)
         row["grade"], row["grade_why"] = grade, why
+        row["action"] = ND._action(grade, app)
         row["hook"] = _hook(row)
         c["row"] = row
 
-    # 4) 排序：等级 > 分数 > 客单 > 推广
+    # 4) 排序：等级 > 分数 > 题材分 > 热榜 > 客单 > 推广（与 ④ 找新剧同口径）
     out = [c["row"] for c in rows]
-    out.sort(key=lambda x: (GRADE_ORDER.get(x["grade"], 4), -x["score"],
+    out.sort(key=lambda x: (GRADE_ORDER.get(x["grade"], 4), -x["score"], -x.get("l2", 0),
                             -(1 if x.get("hot") else 0),
                             -(x["rpc"] or 0), -(x["promoter"] or 0)))
     for i, x in enumerate(out, 1):
@@ -270,6 +337,10 @@ def scout(ctx, only_english: bool = True) -> dict:
     meta["counts"] = _counts(out)
     meta["excluded"] = excluded
     meta["excluded_names"] = [e["name"] for e in excluded]
+    meta["feishu_hot_count"] = sum(1 for x in out if "飞书剧单" in (x.get("hot_src") or []))
+    meta["reborn_flagged_count"] = len(meta["reborn_flagged"])
+    meta["netshort_non_s"] = sum(1 for x in out if x["app"] == "netshort" and x["grade"] != "S")
+    meta["discovery"] = ND._discovery(ctx)
     return {"rows": out, "meta": meta}
 
 
@@ -330,7 +401,11 @@ def parse_manual_scores(text: str) -> tuple:
 
 
 def apply_manual(res: dict, scores: dict) -> int:
-    """把人工六判据分回填到找剧清单，重新分级排序。返回应用条数。"""
+    """把人工六判据分回填到找剧清单，按 v4.7.3 口径（含 NetShort S 线）重新分级排序。
+
+    v1.8.0：改用 ND._grade_new 重判——否则 NetShort 非 S 剧回填后会被旧 _grade 误判回 S。
+    """
+    from . import newdrama as ND
     n = 0
     for r in res.get("rows") or []:
         sc = scores.get(G.n3(r["name"]))
@@ -340,46 +415,60 @@ def apply_manual(res: dict, scores: dict) -> int:
         r["manual"] = True
         total = sum(sc)
         r["score"] = total
-        grade, why = _grade(total, r)
+        grade, why = ND._grade_new(total, r.get("app", ""), bool(r.get("hot")))
         r["grade"], r["grade_why"] = grade, why
+        r["action"] = ND._action(grade, r.get("app", ""))
         n += 1
     if n:
         rows = res["rows"]
-        rows.sort(key=lambda x: (GRADE_ORDER.get(x["grade"], 4), -x["score"],
+        rows.sort(key=lambda x: (GRADE_ORDER.get(x["grade"], 4), -x["score"], -x.get("l2", 0),
                                  -(1 if x.get("hot") else 0),
                                  -(x["rpc"] or 0), -(x["promoter"] or 0)))
         for i, x in enumerate(rows, 1):
             x["rank"] = i
         res["meta"]["counts"] = _counts(rows)
         res["meta"]["manual_applied"] = (res["meta"].get("manual_applied") or 0) + n
+        res["meta"]["netshort_non_s"] = sum(
+            1 for x in rows if x.get("app") == "netshort" and x["grade"] != "S")
     return n
 
 
 # ---------------------------------------------------------------- 报告（Step 7 简化版）
 def report(res: dict) -> str:
+    from . import newdrama as ND
     rows = res.get("rows") or []
     meta = res.get("meta") or {}
     cnt = meta.get("counts") or {}
     L = []
-    L.append("# 找剧清单（高光切片向）")
+    L.append("# 找剧清单（高光切片向 · 叠加 drama-release-priority v4.7.3 口径）")
     L.append("")
-    L.append("口径：viral-drama-scout v3.7（v1.5 找剧口径）· 只做高光切片不做混剪 · 优先级 = 官方热榜 > 平台 > 题材匹配 > HSD")
-    L.append("分级：六判据 ≥8=S / 6-7=A / 4-5=B+ / <4=放弃；S 级不设平台门槛，命中剧场官方热榜 +2 分。")
+    L.append("口径：内容可切性用 viral-drama-scout v3.7 六判据（首帧钩子/HSD/强符号/第一人称处境/颜值服化道/情绪可闭合，"
+             "能剪出料）；题材×剧场变现层用 drama-release-priority v4.7.3 的 matrix_v2 饱和归一（能不能出单）——"
+             "两层叠加、题材听 skill、切片听 viral-drama-scout。优先级 = 热榜（官方+飞书剧单）> 题材×剧场变现 > 平台 > HSD。")
+    L.append("分级：六判据预评分 ≥8=S / 6-7=A / 4-5=B+ / <4=放弃；"
+             "NetShort 单独 S 线 %.1f（等效 72→78），非 S 记 A 按「非 S 弃用」；"
+             "重生仅风险标注、正常参排（v4.5.1）。" % ND.NETSHORT_S_LINE)
     L.append("")
+    L += ND._discovery_md(meta)
     L.append("## 一、数据结构")
     L.append("")
     L.append("- 剧场广场：" + "、".join("%s %d" % (k, v) for k, v in (meta.get("theaters") or {}).items()))
-    L.append("- 跨剧场去重合并 %d 部；非英文剔除 %d 部；硬排除（ReelShort）%d 部"
+    L.append("- 跨剧场去重合并 %d 部；非英文剔除 %d 部；硬排除（ReelShort）%d 部；低价值剧场砍 %d 部"
              % (meta.get("dup_merged") or 0, meta.get("dropped_lang") or 0,
-                len(meta.get("excluded") or [])))
-    L.append("- 剧场官方热榜：命中 %d 部（生成 %s%s）"
+                len(meta.get("excluded") or []), meta.get("dropped_low_value") or 0))
+    L.append("- 官方热榜：命中 %d 部（生成 %s%s）；飞书每日爆款剧单：%d 个剧名、命中 %d 部"
              % (meta.get("hotlist_count") or 0, meta.get("hotlist_generated") or "—",
-                "，沿用缓存" if meta.get("hotlist_degraded") else ""))
+                "，沿用缓存" if meta.get("hotlist_degraded") else "",
+                meta.get("feishu_hot_total") or 0, meta.get("feishu_hot_count") or 0))
+    L.append("- 题材矩阵：%s" % (meta.get("matrix_source") or ""))
+    L.append("- 重生标注 %d 部（v4.5.1 不否决）；NetShort 非 S 弃用 %d 部（S 线 %.1f）"
+             % (meta.get("reborn_flagged_count") or 0, meta.get("netshort_non_s") or 0,
+                meta.get("netshort_s_line") or ND.NETSHORT_S_LINE))
     L.append("- 进入筛选 %d 部：S %d · A %d · B+ %d · 放弃 %d"
              % (meta.get("total") or 0, cnt.get("S", 0), cnt.get("A", 0),
                 cnt.get("B+", 0), cnt.get("放弃", 0)))
     if meta.get("manual_applied"):
-        L.append("- 已人工回填六判据 %d 部（首帧钩子/HSD 需配合本地抽帧判读）" % meta["manual_applied"])
+        L.append("- 已人工回填六判据 %d 部（首帧钩子/HSD 需配合本地抽帧判读；NetShort 按单独 S 线重判）" % meta["manual_applied"])
     L.append("")
     L.append("## 二、S 级（立即切片，优先发）")
     _grade_table(L, rows, "S")
@@ -409,10 +498,12 @@ def report(res: dict) -> str:
     L.append("")
     L.append("## 六、数据局限")
     L.append("")
-    L.append("- 工具预评分只覆盖元数据（平台/集数/锁点/分成/简介/出单），首帧钩子与 HSD/HCC 需人工判读正片（本地每 2 秒 1 帧抽帧流程），未回填前等级仅按预评分。")
+    L.append("- 工具预评分只覆盖元数据 + 题材×剧场矩阵（matrix_v2），首帧钩子/HSD/台词层（v4.7.3 占 55%）需人工判读正片（本地每 2 秒 1 帧抽帧 + ASR），未回填前等级仅按预评分。")
+    L.append("- 双口径 RPM：本地订单无曝光字段，无法算 RPM(仅归因)；剧场 RPM 仅为全量参考基线，不能当收益预测，决策只用「仅归因」口径（skill 第一原则）。")
     L.append("- 出单为近 30 天 MCP 聚合口径，未剔除零单组流量、未做窗口对齐；与看板对比时注意窗口差异。")
+    L.append("- 题材×剧场分用 131 天全量 matrix_v2（20 剧场 × 15 题材），命中题材 exp 前二和 / 剧场题材均值 ×100 走饱和曲线；不跨剧场比绝对金额。")
     L.append("- 平台客单为历史实测均值（铁律 5），新剧场未标定的一律按中位 $30 计；客单仅作排序权重，不作 S 级门槛。")
-    L.append("- 官方热榜来自剧场官网推荐位（当前 FlickReels 稳定可达，其余剧场官网多反爬），仅作加权信号；上游失败时沿用上次缓存。")
+    L.append("- 热榜：官方热榜（FlickReels 等官网推荐位，失败沿用缓存）+ 飞书每日爆款剧单，命中同样 +2、同一部不重复加；历史爆款剧单（drama_teardown）本地无目录，未做历史验证。")
     L.append("- 广场的上线时间/推广人数可能因平台重新上架被重置。")
     L.append("")
     return "\n".join(L)
@@ -425,17 +516,18 @@ def _grade_table(L: list, rows: list, grade: str):
         L.append("无")
         return
     L.append("")
-    L.append("| 排序 | 剧 | 平台 | BL? | 集数 | 锁点 | 分成% | 推广 | 分 | 核心钩子 | 出单 | 依据 |")
-    L.append("|---|---|---|---|---|---|---|---|---|---|---|---|")
+    L.append("| 排序 | 剧 | 平台 | 题材分 | BL? | 集数 | 分成% | 推广 | 分 | 等级 | 建议 | 核心钩子 | 出单 | 依据 |")
+    L.append("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     for r in sel[:40]:
-        L.append("| %d | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
+        L.append("| %d | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
             r["rank"], r["name"], r["theater"],
+            r.get("l2", "—"),
             ("是" + ("⚠YC错配" if r["app"] == "yourchannel_drama" else "")) if r["bl"] else "—",
-            r["ep"] or "—", r["lock"] or "—",
+            r["ep"] or "—",
             ("%.0f" % r["share"]) if r["share"] else "—",
-            r["promoter"] or "—", r["score"], r["hook"],
+            r["promoter"] or "—", r["score"], r["grade"], r.get("action", "—"), r["hook"],
             ("%d 单 ¥%s" % (r["orders"], r["order_amount"])) if r["orders"] else "—",
             "；".join(r["notes"][:4])))
     if len(sel) > 40:
-        L.append("| …其余 %d 部 | | | | | | | | | | | |" % (len(sel) - 40))
+        L.append("| …其余 %d 部 | | | | | | | | | | | | | |" % (len(sel) - 40))
     L.append("")
