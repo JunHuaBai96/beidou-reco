@@ -1,5 +1,9 @@
 # -*- coding: utf-8 -*-
-"""找新剧引擎（v1.7.1，对齐 drama-release-priority v4.7.3）。
+"""找新剧引擎（v1.9.0，对齐 drama-release-priority v4.7.3）。
+
+v1.9.0：接入飞书「YC 一周新剧」表（tblPbjDnpw1e1C8V）推广达人数，
+高推广人数剧（>=1000，飞书表实测 Top 3% 头部信号）作为推荐倾向加权项，
+与「按发布组推荐」共用 core.genre 的 promo_hot / promo_tier / feishu_promo_index / promo_of。
 
 独立于 scout.py 的「爆款切片」口径，按 drama-release-priority 最新口径做可自动化的预筛：
 
@@ -19,7 +23,8 @@
 - Step -1/-2（v4.6）：报告开头给【今日变量发现】【自更新决定】两节，用二组/三组看板逐日
   数据做近 7 天 vs 前 7 天对比；只发现信号、不自动改分。
 - 低价值剧场：dramawave（RPM 0.01）/ moboreels（客单 $1.4）默认砍，可用开关关闭。
-- 官方热榜命中 +2 分并标 🔥，排序：等级 > 预评分 > 题材分 > 热榜 > 客单 > 推广 > 上线新。
+- 官方热榜命中 +2 分并标 🔥，排序：等级 > 预评分 > 题材分 > 热榜 > 高推广(≥1000) > 推广人数 > 客单 > 上线新。
+- 高推广人数剧（v1.9.0）：飞书 YC 新剧表推广达人数优先、广场回落，≥1000 按头部门槛加权并前置排序。
 - 飞书「每日爆款剧单」（v1.7.1，skill 2026-12-14 更新：坐标内置、授权打通）：每日剧单主表
   （NXNSbK2s…/tblRRpuSJYMYHPqE）里的剧名同样算热榜命中 +2（同一部不重复加），
   变量发现报告追加「榜上 vs 榜下」近 7 天交叉；历史爆款剧单（drama_teardown）本地无目录仍如实标注缺失。
@@ -309,9 +314,12 @@ def _action(grade: str, app: str = "") -> str:
 
 
 def _sort_key(x: dict):
+    # v1.9.0：高推广人数剧（>=1000）在同等级/同分区内优先——
+    # 把 promo_hot 提到 hot 之后、推广人数本身之前，确保「上千」剧浮到前面。
     return (SC.GRADE_ORDER.get(x["grade"], 4), -x["score"], -x["l2"],
-            -(1 if x.get("hot") else 0), -(x.get("rpc") or 0),
-            -(x.get("promoter") or 0), x.get("age_days") or 999)
+            -(1 if x.get("hot") else 0), -(1 if x.get("promo_hot") else 0),
+            -(x.get("promoter") or 0), -(x.get("rpc") or 0),
+            x.get("age_days") or 999)
 
 
 # ---------------------------------------------------------------- 题材新鲜度
@@ -488,6 +496,8 @@ def find_new(ctx: dict, params: dict | None = None) -> dict:
     hkeys = H.hot_keys(ctx.get("hotlist"))
     hl = ctx.get("hotlist") or {}
     fh = _feishu_hot(ctx)
+    # v1.9.0：飞书 YC 新剧表推广达人数索引（高推广剧加权，与推荐功能同口径）
+    fpromo = G.feishu_promo_index(((ctx.get("feishu") or {}).get("yc_new")) or [])
     meta = {
         "days": days, "only_english": only_en, "exclude_ordered": exclude_ordered,
         "reborn_veto": reborn_veto, "low_value_out": low_value_out,
@@ -503,6 +513,9 @@ def find_new(ctx: dict, params: dict | None = None) -> dict:
         "reborn_flagged": [],
         "matrix_source": "drama-release-priority v4.7.3 / matrix_v2（20 剧场 × 15 题材，131 天全量）",
         "skill_version": "v4.7.3",
+        "tool_version": "v1.9.0",
+        "promo_rule": "高推广人数剧（>=1000）：飞书 YC 新剧表 tblPbjDnpw1e1C8V 推广达人数优先、广场 promoter_number 回落；上千按头部门槛加权并前置排序",
+        "promo_threshold": G.PROMO_THOUSAND,
         "netshort_s_line": NETSHORT_S_LINE,
         "freshness_recent_days": FRESH_DAYS,
         "rpm_note": "本地订单无曝光字段，无法计算 RPM(仅归因)；剧场 RPM 仅作参考基线，不能当收益预测",
@@ -614,7 +627,10 @@ def find_new(ctx: dict, params: dict | None = None) -> dict:
         ep = _int(r.get("episode_count"))
         lock = _int(r.get("locked_point")) or None
         share = _float(r.get("share_rate"))
-        pro = _int(r.get("promoter_number"))
+        # v1.9.0：推广人数取「飞书 YC 表优先、广场回落」，两功能同口径
+        pro, pro_src = G.promo_of(name, _int(r.get("promoter_number")), fpromo)
+        pro_hot = G.promo_hot(pro)
+        pro_tier = G.promo_tier(pro)
         loss, loss_hit = SC._first_person_loss(desc)
         bl = SC._is_bl(tags, name, desc)
 
@@ -645,9 +661,14 @@ def find_new(ctx: dict, params: dict | None = None) -> dict:
         if loss_hit:
             pts += 2.0
             notes.append("第一人称被夺「%s」" % loss)
-        if pro > 1000:
-            pts += 1.0
-            notes.append("推广 %d" % pro)
+        # v1.9.0：高推广人数剧加权——上千 +1.5 分，5000+/3000+/2000+ 再各加 0.5，
+        # 并在排序键里前置 promo_hot，确保头部剧浮到同等级前面。
+        if pro_hot:
+            bonus = 1.5 + (0.5 * sum(1 for edge, _ in G.PROMO_TIERS
+                                     if edge > G.PROMO_THOUSAND and pro >= edge))
+            pts += bonus
+            notes.append("🎯高推广 %d（%s，%s）+%0.1f" % (
+                pro, pro_tier or "1000+", pro_src or "广场", bonus))
         if reborn_ev:
             notes.append("⚠重生风险标注（%s；v4.5.1 不否决，正常参排）" % reborn_ev)
         if c["orders"]:
@@ -681,6 +702,7 @@ def find_new(ctx: dict, params: dict | None = None) -> dict:
             "reborn_evidence": reborn_ev,
             "fresh": fresh_val, "fresh_theme": THEME_CN.get(fresh_theme, fresh_theme) if fresh_theme else "",
             "ep": ep or None, "lock": lock, "share": share, "promoter": pro or None,
+            "promo_hot": pro_hot, "promo_tier": pro_tier, "promo_src": pro_src,
             "score": score, "grade": grade, "action": _action(grade, app),
             "grade_why": "%s；题材×剧场 %.0f（rel %.0f）" % (grade_why, l2, l2_rel),
             "hook": hook,
@@ -704,6 +726,11 @@ def find_new(ctx: dict, params: dict | None = None) -> dict:
     meta["reborn_flagged_count"] = len(meta["reborn_flagged"])
     meta["netshort_non_s"] = sum(1 for x in rows if x["app"] == "netshort" and x["grade"] != "S")
     meta["discovery"] = _discovery(ctx)
+    # v1.9.0：高推广人数剧统计（含来源拆分）
+    meta["promo_hot_count"] = sum(1 for x in rows if x.get("promo_hot"))
+    meta["promo_feishu_count"] = sum(1 for x in rows if x.get("promo_src") == G.PROMO_SRC_FEISHU)
+    meta["promo_tier_counts"] = {lab: sum(1 for x in rows if x.get("promo_tier") == lab)
+                                 for _, lab in G.PROMO_TIERS if any(x.get("promo_tier") == lab for x in rows)}
     return {"rows": rows, "meta": meta}
 
 
@@ -831,7 +858,7 @@ def report(res: dict) -> str:
     m = res.get("meta") or {}
     c = m.get("counts") or {}
     L = []
-    L.append("# 找新剧清单（drama-release-priority v4.7.3 口径）")
+    L.append("# 找新剧清单（drama-release-priority v4.7.3 口径 · BeidouReco v1.9.0）")
     L.append("")
     L.append("口径：drama-release-priority v4.7.3 · 新剧 = 上线 %s 天内且与出单库无交叉；"
              "题材×剧场矩阵 matrix_v2（20 剧场 × 15 题材）；"
@@ -863,6 +890,25 @@ def report(res: dict) -> str:
     L.append("- 飞书每日爆款剧单：%d 个剧名（每日剧单主表），本次新剧命中 %d 部（命中同样 +2，与官方热榜叠加不重复计分）%s"
              % (m.get("feishu_hot_total") or 0, m.get("feishu_hot_count") or 0,
                 "" if (m.get("feishu_hot_total") or 0) else "；未接入（飞书未配置或拉取失败）"))
+    L.append("- 高推广人数剧（v1.9.0，>=1000）：本次 %d 部（其中飞书 YC 表命中 %d 部）；"
+             "推广人数取飞书 YC 一周新剧表优先、广场 promoter_number 回落，上千按头部门槛加权并前置排序。"
+             % (m.get("promo_hot_count") or 0, m.get("promo_feishu_count") or 0))
+    L.append("")
+    L.append("## 一·B、高推广人数剧（>=1000，飞书YC表实测 Top 3% 头部信号）")
+    L.append("")
+    promo_rows = [r for r in rows if r.get("promo_hot")]
+    if promo_rows:
+        L.append("| 序 | 剧 | 剧场 | 推广人数 | 档位 | 来源 | 预评分 | 等级 | 建议 |")
+        L.append("|---|---|---|---|---|---|---|---|---|")
+        for r in promo_rows[:20]:
+            L.append("| %d | %s | %s | %s | %s | %s | %s | %s | %s |" % (
+                r["rank"], r["name"], r["theater"], r.get("promoter") or "—",
+                r.get("promo_tier") or "1000+", r.get("promo_src") or "—",
+                r["score"], r["grade"], r["action"]))
+        if len(promo_rows) > 20:
+            L.append("| …等 %d 部 | | | | | | | | |" % (len(promo_rows) - 20))
+    else:
+        L.append("本批无推广人数上千的剧（飞书 YC 表与广场均未命中 >=1000）。")
     L.append("")
     L.append("## 二、复投清单（已出单 → 直接复投，不参与新剧评选）")
     L.append("")
