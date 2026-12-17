@@ -29,7 +29,7 @@ from core.mcp import DEFAULT_URL, Mcp, McpError
 from core.sources import Feishu
 
 APP_NAME = "北斗短剧素材推荐助手"
-VERSION = "1.8.0"
+VERSION = "1.9.0"
 DEFAULT_PORT = 18765
 
 APP_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "BeidouReco")
@@ -539,7 +539,22 @@ def selftest() -> int:
         newres = ND.find_new(S.ctx, {"days": 14})
         report["new_rows"] = newres["meta"]["total"]
         report["new_counts"] = newres["meta"]["counts"]
-        report["ok"] = report["recommend_rows"] > 0 and report["assign_rows"] == 2
+        # v1.9.0：高推广人数剧规则自检证据（两功能都应有统计字段且规则函数可用）
+        from core import genre as _G
+        report["promo_check"] = {
+            "threshold": _G.PROMO_THOUSAND,
+            "hot_fn_ok": _G.promo_hot(1000) and _G.promo_hot(1385) and not _G.promo_hot(999),
+            "tier_fn_ok": _G.promo_tier(1385) == "1000+" and _G.promo_tier(5200) == "5000+",
+            "feishu_rows": len((S.ctx.get("feishu") or {}).get("yc_new") or []),
+            "recommend_hot": rep["summary"].get("promo", {}).get("hot_rows"),
+            "recommend_feishu": rep["summary"].get("promo", {}).get("feishu_rows"),
+            "new_hot": newres["meta"].get("promo_hot_count"),
+            "new_feishu": newres["meta"].get("promo_feishu_count"),
+        }
+        ok_promo = (report["promo_check"]["hot_fn_ok"] and report["promo_check"]["tier_fn_ok"]
+                    and "recommend_hot" in report["promo_check"]
+                    and "new_hot" in report["promo_check"])
+        report["ok"] = report["recommend_rows"] > 0 and report["assign_rows"] == 2 and ok_promo
     except Exception as e:
         report["error"] = "%s: %s" % (type(e).__name__, e)
         report["trace"] = traceback.format_exc()[-1500:]
