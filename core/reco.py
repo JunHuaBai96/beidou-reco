@@ -28,6 +28,45 @@ def base_group(name: str) -> str:
     return (name or "").split("|")[-1].strip()
 
 
+# v2.0.0 新剧优先组 / YC 新剧组口径
+NEW_FIRST_GROUPS = ("养号", "弃用组", "新号组")  # 养号/弃用组/新号组：刚上线新剧优先，尤其 DramaWave
+YC_GROUP = "YC新剧"                              # YC新剧组：飞书 YC 表推广达人数上千的剧优先
+NEW_DRAMA_DAYS = 21                              # 「刚上线」判定窗口
+DRAMAWAVE_APP = "dramawave"
+
+
+def _pub_date(c):
+    p = G.fmt_pub(c.get("pub") or "")
+    if re.match(r"^\d{4}-\d{2}-\d{2}$", p):
+        try:
+            return datetime.date.fromisoformat(p)
+        except Exception:
+            return None
+    return None
+
+
+def _is_recent(c, days: int = NEW_DRAMA_DAYS) -> bool:
+    d = _pub_date(c)
+    if not d:
+        return False
+    try:
+        return 0 <= (datetime.date.today() - d).days <= days
+    except Exception:
+        return False
+
+
+def _is_dramawave(c) -> bool:
+    """剧场是否为 DramaWave（app 或剧场名双判）。"""
+    return (DRAMAWAVE_APP in str(c.get("app") or "").lower()
+            or DRAMAWAVE_APP in str(c.get("theater") or "").lower())
+
+
+def _pub_key(c):
+    """上线日期排序键：越新越小（升序排前），缺失排最后。"""
+    d = _pub_date(c)
+    return -d.toordinal() if d else 99999999
+
+
 # ---------------------------------------------------------------- 上下文
 def build_context(mcp, feishu=None, log=print, prev_ctx: dict | None = None) -> dict:
     ctx = {"generated": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
@@ -322,7 +361,7 @@ def recommend(ctx, want_per_group: int = MAX_PER_GROUP) -> dict:
     cands = {}
 
     def add(name, src, rank=0, note="", theater="", app=None, promoter=None,
-            pub="", tags_hint="", ep=None):
+            pub="", tags_hint="", ep=None, plaza_new=False):
         name = (name or "").strip()
         if not name or len(name) < 3:
             return
@@ -332,7 +371,8 @@ def recommend(ctx, want_per_group: int = MAX_PER_GROUP) -> dict:
         if c is None:
             c = cands[k] = {"name": name, "src": [], "rank": rank, "notes": [],
                             "theater": theater, "app": app, "promoter": promoter,
-                            "pub": pub, "tags_hint": tags_hint, "ep": ep}
+                            "pub": pub, "tags_hint": tags_hint, "ep": ep,
+                            "plaza_new": bool(plaza_new)}
         else:
             if rank and (not c["rank"] or rank < c["rank"]):
                 c["rank"] = rank
@@ -391,10 +431,34 @@ def recommend(ctx, want_per_group: int = MAX_PER_GROUP) -> dict:
         if o["count"] > 0:
             add(o["name"], "历史出单", 0, "", G.APP2NAME.get(o.get("app"), ""), o.get("app"))
 
+    # 4.6 广场新剧（v2.0.0）：为养号/弃用组/新号组与 YC新剧组提供「刚上线新剧」候选池。
+    #     只取近 NEW_DRAMA_DAYS 天上线、且英文类剧，按剧场上线时间倒序；DramaWave 全量纳入优先。
+    #     用 plaza_new 标记，普通组仍按原口径（题材/热度）选，不被大量新剧淹没。
+    plaza_new_added = 0
+    for app, rows in (ctx.get("plaza") or {}).items():
+        for x in rows:
+            pub = (x.get("publish_at") or "")[:10]
+            if not re.match(r"^\d{4}-\d{2}-\d{2}$", pub):
+                continue
+            try:
+                age = (datetime.date.today() - datetime.date.fromisoformat(pub)).days
+            except Exception:
+                continue
+            if age < 0 or age > NEW_DRAMA_DAYS:
+                continue
+            nm = x.get("title") or ""
+            k0 = G.n3(nm)
+            if not k0 or k0 in cands:   # 已在候选池（出单/剧单/监控等）无需重复
+                continue
+            add(nm, "广场新剧", 0, "", G.APP2NAME.get(app, app), app, None, pub,
+                ep=x.get("episode_count"), plaza_new=True)
+            plaza_new_added += 1
+    stat_init_plaza_new = plaza_new_added
+
     # 4.8 库内剧（用于「已出单缺素材」判断，不需要全部进候选）
 
     # ---- 补全元数据 ----
-    stat = {"plaza_hit": 0, "plaza_miss": 0}
+    stat = {"plaza_hit": 0, "plaza_miss": 0, "plaza_new": stat_init_plaza_new}
     for k, c in cands.items():
         rows = pidx.get(k)
         best = _best(rows, c["app"])
@@ -420,6 +484,17 @@ def recommend(ctx, want_per_group: int = MAX_PER_GROUP) -> dict:
         c["promo_src"] = pro_src
         c["promo_hot"] = G.promo_hot(pro)
         c["promo_tier"] = G.promo_tier(pro)
+        # v2.0.0：飞书 YC 表推广达人数（纯飞书源，不受广场回落覆盖），供 YC新剧组排序用。
+        ck = G.n3(c["name"])
+        yc_n = int((fpromo.get("exact") or {}).get(ck) or 0)
+        if not yc_n:
+            cs = G.norm(c["name"])
+            for p, v in (fpromo.get("prefixes") or []):
+                if cs.startswith(p):
+                    yc_n = int(v or 0)
+                    break
+        c["yc_promo"] = yc_n
+        c["yc_hot"] = G.promo_hot(yc_n)
         c["orders"] = orders.get(k)
         c["y_order"] = y_orders.get(k)
         c["t_order"] = t_orders.get(k)
@@ -436,20 +511,12 @@ def recommend(ctx, want_per_group: int = MAX_PER_GROUP) -> dict:
         c["fits"] = _fits(c)
 
     # ---- 分组分配：同一剧目允许跨组重复（各组独立选，不全局去重）----
-    # 养号/弃用组：优先刚上线的新剧（按上线日期降序），便于新剧快速起量铺量。
-    # 其余组：按综合分降序。
-    NEW_FIRST = ("养号", "弃用组")
-
-    def _pub_key(c):
-        """上线日期排序键，缺失排最后（返回负的序号，越大越新）。"""
-        p = G.fmt_pub(c.get("pub") or "")
-        if re.match(r"^\d{4}-\d{2}-\d{2}$", p):
-            try:
-                return -datetime.date.fromisoformat(p).toordinal()
-            except Exception:
-                pass
-        return 99999999
-
+    # v2.0.0：
+    #  · 养号/弃用组/新号组（NEW_FIRST_GROUPS）：整池优先「刚上线的新剧」，
+    #    其中 DramaWave 剧场的新剧再提权（尤其是），其后按题材适配/高推广/综合分。
+    #  · YC新剧组（YC_GROUP）：飞书 YC 表推广达人数上千（>=1000）的剧优先，
+    #    同档按推广人数降序，再按上线新/适配/综合分。
+    #  · 其余组：保持 v1.9.0 口径（题材适配 → 高推广 → 综合分）。
     plan = []
     for c in cands.values():
         order = sorted(c["fits"].items(), key=lambda kv: -kv[1])
@@ -458,29 +525,53 @@ def recommend(ctx, want_per_group: int = MAX_PER_GROUP) -> dict:
     for g in need:                      # 每组独立挑选：同一剧目允许出现在多个组
         gb = base_group(g["name"])
         seen = set()                    # 只防「同组内」重复
-        if gb in NEW_FIRST:
-            # 养号/弃用组：刚上线的新剧排前（上线日期降序），同日按适配度/高推广/分数
-            rank_key = lambda c: (_pub_key(c),
-                                   -c["fits"].get(gb, 0) if c["fits"].get(gb, 0) > 0 else 99,
-                                   -(1 if c.get("promo_hot") else 0),
-                                   -c["score"])
+        if gb in NEW_FIRST_GROUPS:
+            # 新剧优先（上线日期降序），尤其是 DramaWave 剧场新剧；其余按适配度/高推广/分数。
+            # 分层：①DramaWave 新剧 ②其它新剧 ③DramaWave 旧剧 ④其余；层内按上线日期降序。
+            # 整池统一排序：广场新剧候选在此组充分参与，题材对口作为次级信号。
+            def rank_new(c):
+                dw, new = _is_dramawave(c), _is_recent(c)
+                tier = 0 if (dw and new) else 1 if new else 2 if dw else 3
+                return (tier,
+                        _pub_key(c),
+                        -c["fits"].get(gb, 0) if c["fits"].get(gb, 0) > 0 else 99,
+                        -(1 if c.get("promo_hot") else 0),
+                        -c["score"])
+            rank_key = rank_new
+        elif gb == YC_GROUP:
+            # YC新剧组：飞书 YC 表推广达人数上千优先（yc_hot），按推广人数降序；
+            # 其次刚上线新剧，再按题材适配/高推广/综合分。
+            def rank_yc(c):
+                return (0 if c.get("yc_hot") else 1,
+                        -int(c.get("yc_promo") or 0),
+                        _pub_key(c),
+                        -c["fits"].get(gb, 0) if c["fits"].get(gb, 0) > 0 else 99,
+                        -(1 if c.get("promo_hot") else 0),
+                        -c["score"])
+            rank_key = rank_yc
         else:
             # v1.9.0：同适配度下高推广人数剧（>=1000）优先，再按综合分
             rank_key = lambda c: (-c["fits"].get(gb, 0) if c["fits"].get(gb, 0) > 0 else 99,
                                    -(1 if c.get("promo_hot") else 0),
                                    -c["score"])
 
-        primary = [c for c in cands.values() if c["best_group"] == gb]
-        secondary = [c for c in cands.values()
-                     if c["best_group"] != gb and c["fits"].get(gb, 0) > 0]
-        if gb in NEW_FIRST:
-            # 养号/弃用：新剧优先压过题材对口，整池统一按上线日期排序
-            pool = primary + secondary
-            pool.sort(key=rank_key)
+        if gb in NEW_FIRST_GROUPS:
+            # 新剧优先组：整池（含广场新剧候选）统一按新剧优先键排序
+            pool = list(cands.values())
+        elif gb == YC_GROUP:
+            # YC新剧组：整池统一按飞书高推广优先键排序（保证 >=1000 的剧一定浮到前面）
+            pool = list(cands.values())
         else:
+            # 其余组：维持原口径，且不让「广场新剧」候选淹没原有题材/出单剧
+            primary = [c for c in cands.values()
+                       if c["best_group"] == gb and not c.get("plaza_new")]
+            secondary = [c for c in cands.values()
+                         if c["best_group"] != gb and c["fits"].get(gb, 0) > 0
+                         and not c.get("plaza_new")]
             primary.sort(key=rank_key)
             secondary.sort(key=rank_key)
             pool = primary + secondary
+        pool.sort(key=rank_key)
         picked = []
         for c in pool:
             if len(picked) >= want_per_group:
@@ -526,6 +617,24 @@ def recommend(ctx, want_per_group: int = MAX_PER_GROUP) -> dict:
             "tiers": {lab: sum(1 for r in rows if r.get("promo_tier") == lab)
                       for _, lab in G.PROMO_TIERS if any(r.get("promo_tier") == lab for r in rows)},
             "rule": "飞书 YC 新剧表推广达人数优先、广场 promoter_number 回落；>=1000 高推广剧排序前置并加权",
+        },
+        "v2_rule": {
+            "new_first": {
+                "groups": list(NEW_FIRST_GROUPS), "days": NEW_DRAMA_DAYS,
+                "rows": sum(1 for r in rows if base_group(r["group"]) in NEW_FIRST_GROUPS),
+                "new_rows": sum(1 for r in rows if base_group(r["group"]) in NEW_FIRST_GROUPS and r.get("is_new")),
+                "dramawave_new_rows": sum(1 for r in rows
+                                           if base_group(r["group"]) in NEW_FIRST_GROUPS
+                                           and r.get("dramawave") and r.get("is_new")),
+                "rule": "养号/弃用组/新号组：整池按刚上线新剧优先（上线日期降序），其中 DramaWave 剧场新剧再提权",
+            },
+            "yc_group": {
+                "group": YC_GROUP,
+                "threshold": PROMO_HOT,
+                "rows": sum(1 for r in rows if base_group(r["group"]) == YC_GROUP),
+                "hot_rows": sum(1 for r in rows if base_group(r["group"]) == YC_GROUP and r.get("yc_hot")),
+                "rule": "YC新剧组：飞书 YC 表推广达人数>=1000 的剧优先，按推广人数降序",
+            },
         },
         "dash": {
             "generated": dash.get("generated"),
@@ -671,6 +780,10 @@ def _row(g, c, ctx) -> dict:
         "promo_hot": bool(c.get("promo_hot")),
         "promo_tier": c.get("promo_tier") or "",
         "promo_src": c.get("promo_src") or "",
+        "yc_promo": int(c.get("yc_promo") or 0),
+        "yc_hot": bool(c.get("yc_hot")),
+        "dramawave": _is_dramawave(c),
+        "is_new": _is_recent(c),
         "ep": c.get("ep") or "—", "src": c["src"],
         "_c": c, "_score": c["score"],
         "orders": (c.get("orders") or {}).get("count") or 0,
@@ -685,6 +798,15 @@ def _reason(r, ctx) -> str:
     parts = []
     if SIG_TEXT.get(r.get("_sig")):
         parts.append(SIG_TEXT[r["_sig"]])
+    # v2.0.0：新剧优先组 / YC新剧组的推荐理由标注
+    gb = base_group(r["group"])
+    if gb in NEW_FIRST_GROUPS and r.get("is_new"):
+        if r.get("dramawave"):
+            parts.append("⭐DramaWave 新剧优先")
+        else:
+            parts.append("新剧优先")
+    if gb == YC_GROUP and r.get("yc_hot"):
+        parts.append("🎯飞书高推广 %d（上千优先）" % r["yc_promo"])
     if c.get("natural_group") == base_group(r["group"]):
         parts.append("归组 %s（题材对口）" % r["group"])
     elif c.get("moved"):
