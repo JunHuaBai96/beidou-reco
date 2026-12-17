@@ -1,5 +1,10 @@
 # -*- coding: utf-8 -*-
-"""推荐引擎：Mode A 按发布组推荐、Mode B 剧名定组表。"""
+"""推荐引擎：Mode A 按发布组推荐、Mode B 剧名定组表。
+
+v1.9.0：接入飞书「YC 一周新剧」表（tblPbjDnpw1e1C8V，见 sources.FEISHU_TABLES['yc_new']）
+推广达人数，高推广人数剧（>=1000）作为推荐倾向：
+排序前置、热门/潜力适配加分、综合分加权。与「找新剧」共用 core.genre 的 promo_* 口径。
+"""
 from __future__ import annotations
 
 import datetime
@@ -9,7 +14,8 @@ import re
 from . import genre as G
 
 STOCK_LOW = 150          # 单组剩余集数低于此视为紧张
-PROMO_HOT = 1000         # 推广人数 > 1000 = 热门
+# v1.9.0：与 core.genre 共享「上千」阈值（>=1000，飞书 YC 表实测 Top 3% 头部信号）
+PROMO_HOT = G.PROMO_THOUSAND   # 推广人数 >= 1000 = 高推广人数剧（头部门槛）
 MAX_PER_GROUP = 20       # 每组最多推荐条数（上限）
 MIN_PER_GROUP = 1        # 每组最少推荐条数
 ISOLATED = ("停用",)      # 隔离区不出推荐
@@ -286,6 +292,8 @@ def recommend(ctx, want_per_group: int = MAX_PER_GROUP) -> dict:
     fs = ctx.get("feishu") or {}
     dash = ctx.get("dashboard") or {}
     team = ctx.get("team_dashboard") or {}
+    # v1.9.0：飞书 YC 新剧表推广达人数索引（高推广剧倾向，与「找新剧」同口径）
+    fpromo = G.feishu_promo_index(fs.get("yc_new") or [])
 
     # 昨日/今日出单：二组 + 三组看板合并（跨看板同剧累加）
     def dash_orders(day_key):
@@ -354,15 +362,15 @@ def recommend(ctx, want_per_group: int = MAX_PER_GROUP) -> dict:
         nm = r.get("剧名（热门版单）") or r.get("剧名") or ""
         add(nm, "每日剧单", int(r.get("排名") or 0), str(r.get("备注") or ""),
             str(r.get("剧场") or ""), None, None, G.fmt_pub(r.get("上线时间")))
-    # 4.3 YC 一周新剧
+    # 4.3 YC 一周新剧（v1.9.0：推广达人数作为高推广剧识别来源之一）
     for r in fs.get("yc_new") or []:
         lang = str(r.get("语言") or "")
         if lang and "英文" not in lang and "英语" not in lang:
             continue
+        pro = int(r.get("推广达人数") or 0) or None
         add(r.get("剧名") or "", "YC新剧", 0, "",
             "YourChannel", "yourchannel_drama",
-            int(r.get("推广达人数") or 0) or None, G.fmt_pub(r.get("上线时间")),
-            ep=r.get("集数"))
+            pro, G.fmt_pub(r.get("上线时间")), ep=r.get("集数"))
     # 4.4 监控面板新剧（近 7 天，补冷门剧场）
     mon = ctx.get("monitor") or {}
     for en, app in G.THEATERS:
@@ -400,6 +408,18 @@ def recommend(ctx, want_per_group: int = MAX_PER_GROUP) -> dict:
         else:
             stat["plaza_miss"] += 1
             c["tag"] = c.get("tag", "")
+        # v1.9.0：推广人数统一走「飞书 YC 表优先、广场回落」，两功能同口径。
+        # add() 里 yc_new 分支已按「推广达人数」填入 c['promoter']（视作飞书源），
+        # 这里再用 promo_of 覆核一次，确保任一来源的高推广剧都被正确识别。
+        plaza_n = best["promoter"] if best else 0
+        pro, pro_src = G.promo_of(c["name"], plaza_n, fpromo)
+        # 若 add() 的 yc_new 分支已给出更高值（该值本就来自飞书表），保留并标注来源
+        if (c.get("promoter") or 0) > pro:
+            pro, pro_src = int(c["promoter"]), G.PROMO_SRC_FEISHU
+        c["promoter"] = pro
+        c["promo_src"] = pro_src
+        c["promo_hot"] = G.promo_hot(pro)
+        c["promo_tier"] = G.promo_tier(pro)
         c["orders"] = orders.get(k)
         c["y_order"] = y_orders.get(k)
         c["t_order"] = t_orders.get(k)
@@ -439,12 +459,15 @@ def recommend(ctx, want_per_group: int = MAX_PER_GROUP) -> dict:
         gb = base_group(g["name"])
         seen = set()                    # 只防「同组内」重复
         if gb in NEW_FIRST:
-            # 养号/弃用组：刚上线的新剧排前（上线日期降序），同日按适配度/分数
+            # 养号/弃用组：刚上线的新剧排前（上线日期降序），同日按适配度/高推广/分数
             rank_key = lambda c: (_pub_key(c),
                                    -c["fits"].get(gb, 0) if c["fits"].get(gb, 0) > 0 else 99,
+                                   -(1 if c.get("promo_hot") else 0),
                                    -c["score"])
         else:
+            # v1.9.0：同适配度下高推广人数剧（>=1000）优先，再按综合分
             rank_key = lambda c: (-c["fits"].get(gb, 0) if c["fits"].get(gb, 0) > 0 else 99,
+                                   -(1 if c.get("promo_hot") else 0),
                                    -c["score"])
 
         primary = [c for c in cands.values() if c["best_group"] == gb]
@@ -484,7 +507,8 @@ def recommend(ctx, want_per_group: int = MAX_PER_GROUP) -> dict:
     pr = {"高": 0, "中": 1, "低": 2}
     tight = {g["name"]: (g["per_page"] if g["pages"] else 999) for g in groups}
     rows.sort(key=lambda r: (tight.get(r["group"], 999), pr[r["priority"]],
-                             r.get("_sig", 3), -r["_score"]))
+                             r.get("_sig", 3), -(1 if r.get("promo_hot") else 0),
+                             -r["_score"]))
 
     summary = {
         "generated": ctx.get("generated"),
@@ -495,6 +519,14 @@ def recommend(ctx, want_per_group: int = MAX_PER_GROUP) -> dict:
         "groups": [{"name": g["name"], "pages": g["pages"], "have": g["have"],
                     "eps": g["eps"], "per_page": g["per_page"]} for g in need],
         "stats": stat,
+        "promo": {
+            "threshold": PROMO_HOT,
+            "hot_rows": sum(1 for r in rows if r.get("promo_hot")),
+            "feishu_rows": sum(1 for r in rows if r.get("promo_src") == G.PROMO_SRC_FEISHU),
+            "tiers": {lab: sum(1 for r in rows if r.get("promo_tier") == lab)
+                      for _, lab in G.PROMO_TIERS if any(r.get("promo_tier") == lab for r in rows)},
+            "rule": "飞书 YC 新剧表推广达人数优先、广场 promoter_number 回落；>=1000 高推广剧排序前置并加权",
+        },
         "dash": {
             "generated": dash.get("generated"),
             "degraded": bool(dash.get("_degraded")),
@@ -533,8 +565,12 @@ def _score(c) -> float:
         s += max(0, 12 - c["rank"])
     if c["notes"]:
         s += 2
-    if c["promoter"] and c["promoter"] > PROMO_HOT:
+    # v1.9.0：高推广人数剧（>=1000）加权；5000+/3000+/2000+ 逐级再加。
+    pro = int(c.get("promoter") or 0)
+    if G.promo_hot(pro):
         s += 4
+        s += 0.5 * sum(1 for edge, _ in G.PROMO_TIERS
+                      if edge > G.PROMO_THOUSAND and pro >= edge)
     if c["type"] == "新剧":
         s += 3
     if c["type"] == "爆款":
@@ -573,11 +609,11 @@ def _fits(c) -> dict:
         f["人外/奇幻"] = 5
     if female:
         f["女频"] = 6 if "豪门/总裁" in t else 5
-    if typ == "爆款" or pro > PROMO_HOT:
+    if typ == "爆款" or G.promo_hot(pro):
         f["热门"] = 6 if typ == "爆款" else 5
     if oc >= 3:
         f["热门"] = max(f.get("热门", 0), 5)
-    if pro > PROMO_HOT or oc > 0:
+    if G.promo_hot(pro) or oc > 0:
         f["潜力"] = 4 if female else 3
     elif female and 40 <= ep <= 80:
         f["潜力"] = 2
@@ -605,6 +641,9 @@ def _signal(r, ctx) -> int:
         return 1
     if o >= 10 or (not has_stock and o > 0):
         return 2
+    # v1.9.0：高推广人数剧（>=1000）即使无出单也进「个人出单多」信号档，排序前置
+    if G.promo_hot(c.get("promoter")):
+        return 2
     return 3
 
 
@@ -617,7 +656,7 @@ def _priority(r, ctx) -> str:
     # 高：每日剧单排名高（关注备注）；中：看板前日出单多 / 个人出单多（及热门推广、新剧爆款）
     if sig <= 2:
         return "高" if sig == 0 else "中"
-    if (c["promoter"] or 0) > PROMO_HOT or c["type"] in ("新剧", "爆款"):
+    if G.promo_hot(c.get("promoter")) or c["type"] in ("新剧", "爆款"):
         return "中"
     return "低"
 
@@ -629,6 +668,9 @@ def _row(g, c, ctx) -> dict:
         "type": c["type"], "type_why": c["type_why"],
         "tags": c["tags"], "theater": c["theater"] or "—",
         "promoter": c["promoter"] if c["promoter"] is not None else "—",
+        "promo_hot": bool(c.get("promo_hot")),
+        "promo_tier": c.get("promo_tier") or "",
+        "promo_src": c.get("promo_src") or "",
         "ep": c.get("ep") or "—", "src": c["src"],
         "_c": c, "_score": c["score"],
         "orders": (c.get("orders") or {}).get("count") or 0,
@@ -658,7 +700,12 @@ def _reason(r, ctx) -> str:
     if r["ep"] and r["ep"] != "—":
         meta.append("%s 集" % r["ep"])
     if r["promoter"] != "—":
-        meta.append("推广 %s" % r["promoter"])
+        if r.get("promo_hot"):
+            meta.append("🎯高推广 %s（%s，%s）" % (
+                r["promoter"], r.get("promo_tier") or "1000+",
+                r.get("promo_src") or "广场"))
+        else:
+            meta.append("推广 %s" % r["promoter"])
     if c["pub"]:
         meta.append("上线 %s" % c["pub"])
     if meta:
@@ -690,6 +737,8 @@ def assign(ctx, names: list, log=print) -> dict:
     lidx = _lib_index(ctx)
     groups = [g for g in (ctx.get("groups") or []) if g["name"] not in ISOLATED]
     tight = {base_group(g["name"]): (g["per_page"], g["eps"], g["pages"]) for g in groups}
+    # v1.9.0：高推广人数剧口径（飞书 YC 表优先、广场回落），与推荐/找新剧一致
+    fpromo = G.feishu_promo_index((ctx.get("feishu") or {}).get("yc_new") or [])
     rows, unresolved = [], []
 
     for raw in names:
@@ -739,6 +788,10 @@ def assign(ctx, names: list, log=print) -> dict:
                          "ep": "—"})
             continue
         best = _best(hits)
+        # v1.9.0：推广人数取飞书 YC 表优先、广场回落（不改动 hits 内的其他字段）
+        best = dict(best)
+        pro, pro_src = G.promo_of(best.get("title") or name, best["promoter"], fpromo)
+        best["promoter"] = pro
         tags = G.genre_of(name)
         typ, why = G.classify_type(best["pub"], best["promoter"], best["tag"])
         if "人外/奇幻" in tags:
@@ -752,7 +805,7 @@ def assign(ctx, names: list, log=print) -> dict:
         tp, eps, pages = tight.get(grp, (999, 0, 0))
         oc = int(((ctx.get("orders") or {}).get(G.n3(name)) or {}).get("count") or 0)
         used_up = bool(stock) and not any(x["eps"] > 0 for x in stock)
-        if (best["promoter"] > PROMO_HOT or typ == "爆款") or (used_up and oc > 0):
+        if (G.promo_hot(best["promoter"]) or typ == "爆款") or (used_up and oc > 0):
             pri = "高"
         elif tp < 15 or typ == "新剧" or oc > 0:
             pri = "中"
@@ -761,12 +814,17 @@ def assign(ctx, names: list, log=print) -> dict:
         note = ""
         if best["promoter"] == 0 and best["pub"] >= _today_iso():
             note = "（广场推广计数为 0，可能为今日重新上架，历史推广需回看原上架日）"
+        if G.promo_hot(best["promoter"]):
+            note = (note + " " if note else "") + "🎯高推广 %d（%s，%s）" % (
+                best["promoter"], G.promo_tier(best["promoter"]) or "1000+", pro_src or "广场")
         reason = "%s：%s；%s 集；%s；该组 %d 主页/%d 集（%s 集/页）%s" % (
             typ, why, best["ep"] or "—", stock_txt, pages, eps, tp, note)
         rows.append({"name": best["title"] or name, "pub": best["pub"] or "—",
                      "type": typ, "type_why": why, "tags": tags,
                      "theater": G.APP2NAME.get(best["app"], best["app"]),
                      "promoter": best["promoter"], "group": grp,
+                     "promo_hot": G.promo_hot(best["promoter"]),
+                     "promo_tier": G.promo_tier(best["promoter"]), "promo_src": pro_src,
                      "priority": pri, "reason": reason, "ep": best["ep"] or "—"})
 
     rows.sort(key=lambda r: ({"高": 0, "中": 1, "低": 2, "暂缓": 3}.get(r["priority"], 4),
