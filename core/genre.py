@@ -180,3 +180,96 @@ def suggest_group(tags: list, name: str = "") -> str:
         if t in GENRE2GROUP:
             return GENRE2GROUP[t]
     return "女频"
+
+
+# ---------------------------------------------------------------- 高推广人数剧（v1.9.0）
+# 数据依据：飞书「YC 一周新剧」表 tblPbjDnpw1e1C8V 实测推广达人数分布
+# （305 部去重：中位 544、>1000 仅 7 部占 2.3%、>=1000 共 9 部占 3.0%）。
+# 上千 = 头部稀缺信号，同时接入「找新剧」与「按发布组推荐」，作为推荐倾向加权项。
+PROMO_THOUSAND = 1000          # 上千阈值（含 1000：飞书表里正好 1000 的 2 部也计入）
+PROMO_TIERS = ((5000, "5000+"), (3000, "3000+"), (2000, "2000+"), (1000, "1000+"))
+PROMO_SRC_FEISHU = "飞书YC表"
+PROMO_SRC_PLAZA = "广场"
+
+
+def promo_hot(n) -> bool:
+    """推广人数是否达「上千」头部门槛（>=1000）。"""
+    try:
+        return int(n or 0) >= PROMO_THOUSAND
+    except Exception:
+        return False
+
+
+def promo_tier(n) -> str:
+    """推广人数档位标签：5000+ / 3000+ / 2000+ / 1000+ / 空。"""
+    try:
+        v = int(n or 0)
+    except Exception:
+        return ""
+    for edge, label in PROMO_TIERS:
+        if v >= edge:
+            return label
+    return ""
+
+
+def feishu_promo_index(rows: list) -> dict:
+    """飞书 YC 新剧表 → {n3(剧名): 推广达人数} 索引，带省略号剧名另存前缀。
+
+    同一部取最大推广人数（多周同步表按最新/最高计）。
+    返回 {"exact": {...}, "prefixes": [(前缀, 人数), ...]}。
+    """
+    exact, prefixes = {}, []
+    for r in rows or []:
+        name = str(r.get("剧名") or "").strip()
+        if not name or "----" in name or name.strip("-— ") in ("剧名", "name", "title"):
+            continue
+        try:
+            v = int(r.get("推广达人数") or 0)
+        except Exception:
+            v = 0
+        if v <= 0:
+            continue
+        k = n3(name)
+        if k:
+            if v > exact.get(k, 0):
+                exact[k] = v
+            continue
+        s = norm(name)
+        if s.endswith("..."):
+            p = s[:-3].strip()
+            if p:
+                prefixes.append((p, v))
+    # 前缀合并取最大
+    pmap = {}
+    for p, v in prefixes:
+        if v > pmap.get(p, 0):
+            pmap[p] = v
+    return {"exact": exact, "prefixes": sorted(pmap.items(), key=lambda x: -len(x[0]))}
+
+
+def promo_of(name: str, plaza_n, fpromo: dict | None) -> tuple:
+    """取一部剧的推广人数与来源：飞书 YC 表优先，回落广场 promoter_number。
+
+    返回 (人数 int, 来源 str)。飞书表按 n3 全等 / 省略号前缀匹配；
+    两源都有时取较大值（避免飞书表滞后一周期时低估）。
+    """
+    try:
+        plaza = int(plaza_n or 0)
+    except Exception:
+        plaza = 0
+    fs = 0
+    idx = fpromo or {}
+    k = n3(name)
+    if k:
+        fs = int((idx.get("exact") or {}).get(k) or 0)
+    if not fs:
+        s = norm(name)
+        for p, v in (idx.get("prefixes") or []):
+            if s.startswith(p):
+                fs = int(v or 0)
+                break
+    if fs >= plaza and fs > 0:
+        return fs, PROMO_SRC_FEISHU
+    if plaza > 0:
+        return plaza, PROMO_SRC_PLAZA
+    return 0, ""
