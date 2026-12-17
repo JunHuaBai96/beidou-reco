@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import datetime
 import io
 import json
 import os
@@ -29,7 +30,7 @@ from core.mcp import DEFAULT_URL, Mcp, McpError
 from core.sources import Feishu
 
 APP_NAME = "北斗短剧素材推荐助手"
-VERSION = "1.9.0"
+VERSION = "2.0.0"
 DEFAULT_PORT = 18765
 
 APP_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "BeidouReco")
@@ -554,7 +555,35 @@ def selftest() -> int:
         ok_promo = (report["promo_check"]["hot_fn_ok"] and report["promo_check"]["tier_fn_ok"]
                     and "recommend_hot" in report["promo_check"]
                     and "new_hot" in report["promo_check"])
-        report["ok"] = report["recommend_rows"] > 0 and report["assign_rows"] == 2 and ok_promo
+        # v2.0.0：两个分组新规则自检证据（分组行存在 + 新剧优先 + YC 上千优先 + 辅助函数）
+        v2 = rep["summary"].get("v2_rule") or {}
+        group_rows = {}
+        for r in rep["rows"]:
+            gb = reco.base_group(r["group"])
+            group_rows.setdefault(gb, []).append(r)
+        new_first_rows = [r for gb in reco.NEW_FIRST_GROUPS for r in group_rows.get(gb, [])]
+        yc_rows = group_rows.get(reco.YC_GROUP, [])
+        report["v2_check"] = {
+            "new_first_groups": list(reco.NEW_FIRST_GROUPS),
+            "new_first_rows": len(new_first_rows),
+            "new_first_all_fresh": bool(new_first_rows) and all(r.get("is_new") for r in new_first_rows),
+            "new_first_dramawave": sum(1 for r in new_first_rows if r.get("dramawave")),
+            "yc_group": reco.YC_GROUP,
+            "yc_rows": len(yc_rows),
+            "yc_hot_rows": sum(1 for r in yc_rows if r.get("yc_hot")),
+            "is_recent_fn_ok": reco._is_recent({"pub": datetime.date.today().isoformat()})
+            and reco._pub_key({"pub": datetime.date.today().isoformat()})
+            < reco._pub_key({"pub": "2020-01-01"}),
+            "is_dramawave_fn_ok": reco._is_dramawave({"app": "dramawave"})
+            and reco._is_dramawave({"theater": "DramaWave"})
+            and not reco._is_dramawave({"app": "netshort"}),
+        }
+        ok_v2 = (report["v2_check"]["new_first_rows"] > 0
+                 and report["v2_check"]["new_first_all_fresh"]
+                 and report["v2_check"]["is_recent_fn_ok"]
+                 and report["v2_check"]["is_dramawave_fn_ok"])
+        report["ok"] = (report["recommend_rows"] > 0 and report["assign_rows"] == 2
+                        and ok_promo and ok_v2)
     except Exception as e:
         report["error"] = "%s: %s" % (type(e).__name__, e)
         report["trace"] = traceback.format_exc()[-1500:]
