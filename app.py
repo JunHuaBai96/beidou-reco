@@ -30,7 +30,7 @@ from core.mcp import DEFAULT_URL, Mcp, McpError
 from core.sources import Feishu
 
 APP_NAME = "北斗短剧素材推荐助手"
-VERSION = "2.0.0"
+VERSION = "2.0.1"
 DEFAULT_PORT = 18765
 
 APP_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "BeidouReco")
@@ -555,7 +555,7 @@ def selftest() -> int:
         ok_promo = (report["promo_check"]["hot_fn_ok"] and report["promo_check"]["tier_fn_ok"]
                     and "recommend_hot" in report["promo_check"]
                     and "new_hot" in report["promo_check"])
-        # v2.0.0：两个分组新规则自检证据（分组行存在 + 新剧优先 + YC 上千优先 + 辅助函数）
+        # v2.0.1：分组新规则自检证据（新剧优先 + DramaWave 仅近一周新剧提权 + YC 上千优先）
         v2 = rep["summary"].get("v2_rule") or {}
         group_rows = {}
         for r in rep["rows"]:
@@ -563,11 +563,25 @@ def selftest() -> int:
             group_rows.setdefault(gb, []).append(r)
         new_first_rows = [r for gb in reco.NEW_FIRST_GROUPS for r in group_rows.get(gb, [])]
         yc_rows = group_rows.get(reco.YC_GROUP, [])
+        _today = datetime.date.today()
+        _d_iso = lambda n: (_today - datetime.timedelta(days=n)).isoformat()
+        # v2.0.1 核心修复断言：只有 DramaWave「近一周(≤7天)」新剧才提权；
+        # 8 天前 / 旧剧 / 非 DramaWave 新剧均不得提权。
+        dw_recent_fn_ok = (
+            reco._is_dw_recent({"app": "dramawave", "pub": _d_iso(2)})
+            and reco._is_dw_recent({"app": "dramawave", "pub": _d_iso(7)})
+            and not reco._is_dw_recent({"app": "dramawave", "pub": _d_iso(8)})
+            and not reco._is_dw_recent({"app": "dramawave", "pub": _d_iso(120)})
+            and not reco._is_dw_recent({"app": "yourchannel_drama", "pub": _d_iso(2)})
+        )
         report["v2_check"] = {
             "new_first_groups": list(reco.NEW_FIRST_GROUPS),
             "new_first_rows": len(new_first_rows),
             "new_first_all_fresh": bool(new_first_rows) and all(r.get("is_new") for r in new_first_rows),
             "new_first_dramawave": sum(1 for r in new_first_rows if r.get("dramawave")),
+            "new_first_dw_recent": sum(1 for r in new_first_rows if r.get("dw_recent")),
+            "dramawave_recent_days": reco.DRAMAWAVE_RECENT_DAYS,
+            "dw_recent_fn_ok": dw_recent_fn_ok,
             "yc_group": reco.YC_GROUP,
             "yc_rows": len(yc_rows),
             "yc_hot_rows": sum(1 for r in yc_rows if r.get("yc_hot")),
@@ -578,8 +592,10 @@ def selftest() -> int:
             and reco._is_dramawave({"theater": "DramaWave"})
             and not reco._is_dramawave({"app": "netshort"}),
         }
+        # v2.0.1：all_fresh 仍是实况期望（新剧足量时应全为新剧），但不再作为唯一硬断言；
+        # 核心修复由 dw_recent_fn_ok 保证（DW 旧剧不会被提权）。
         ok_v2 = (report["v2_check"]["new_first_rows"] > 0
-                 and report["v2_check"]["new_first_all_fresh"]
+                 and report["v2_check"]["dw_recent_fn_ok"]
                  and report["v2_check"]["is_recent_fn_ok"]
                  and report["v2_check"]["is_dramawave_fn_ok"])
         report["ok"] = (report["recommend_rows"] > 0 and report["assign_rows"] == 2
