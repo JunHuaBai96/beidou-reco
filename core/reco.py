@@ -28,11 +28,12 @@ def base_group(name: str) -> str:
     return (name or "").split("|")[-1].strip()
 
 
-# v2.0.0 新剧优先组 / YC 新剧组口径
+# v2.0.1 新剧优先组 / YC 新剧组口径
 NEW_FIRST_GROUPS = ("养号", "弃用组", "新号组")  # 养号/弃用组/新号组：刚上线新剧优先，尤其 DramaWave
 YC_GROUP = "YC新剧"                              # YC新剧组：飞书 YC 表推广达人数上千的剧优先
 NEW_DRAMA_DAYS = 21                              # 「刚上线」判定窗口
 DRAMAWAVE_APP = "dramawave"
+DRAMAWAVE_RECENT_DAYS = 7                        # v2.0.1：DramaWave「近一周新剧」优先窗口（仅此窗口内 DW 剧提权）
 
 
 def _pub_date(c):
@@ -59,6 +60,15 @@ def _is_dramawave(c) -> bool:
     """剧场是否为 DramaWave（app 或剧场名双判）。"""
     return (DRAMAWAVE_APP in str(c.get("app") or "").lower()
             or DRAMAWAVE_APP in str(c.get("theater") or "").lower())
+
+
+def _is_dw_recent(c) -> bool:
+    """v2.0.1：DramaWave 剧场「近一周」新剧——唯一允许 DramaWave 提权的条件。
+
+    非新剧或超出 7 天窗口的 DramaWave 剧一律不提权（回归普通排序），
+    避免无条件把 DramaWave 全部剧集/旧剧顶到前面。
+    """
+    return _is_dramawave(c) and _is_recent(c, DRAMAWAVE_RECENT_DAYS)
 
 
 def _pub_key(c):
@@ -431,8 +441,10 @@ def recommend(ctx, want_per_group: int = MAX_PER_GROUP) -> dict:
         if o["count"] > 0:
             add(o["name"], "历史出单", 0, "", G.APP2NAME.get(o.get("app"), ""), o.get("app"))
 
-    # 4.6 广场新剧（v2.0.0）：为养号/弃用组/新号组与 YC新剧组提供「刚上线新剧」候选池。
-    #     只取近 NEW_DRAMA_DAYS 天上线、且英文类剧，按剧场上线时间倒序；DramaWave 全量纳入优先。
+    # 4.6 广场新剧（v2.0.1）：为养号/弃用组/新号组与 YC新剧组提供「刚上线新剧」候选池。
+    #     只取近 NEW_DRAMA_DAYS 天上线、且英文类剧，按剧场上线时间倒序。
+    #     v2.0.1 修复：不再对 DramaWave 全量提权；仅「近一周新剧」在排序阶段获得优先档，
+    #     DramaWave 旧剧/非新剧与其它剧场一视同仁，按适配/推广/综合分排。
     #     用 plaza_new 标记，普通组仍按原口径（题材/热度）选，不被大量新剧淹没。
     plaza_new_added = 0
     for app, rows in (ctx.get("plaza") or {}).items():
@@ -526,12 +538,13 @@ def recommend(ctx, want_per_group: int = MAX_PER_GROUP) -> dict:
         gb = base_group(g["name"])
         seen = set()                    # 只防「同组内」重复
         if gb in NEW_FIRST_GROUPS:
-            # 新剧优先（上线日期降序），尤其是 DramaWave 剧场新剧；其余按适配度/高推广/分数。
-            # 分层：①DramaWave 新剧 ②其它新剧 ③DramaWave 旧剧 ④其余；层内按上线日期降序。
-            # 整池统一排序：广场新剧候选在此组充分参与，题材对口作为次级信号。
+            # v2.0.1 修复：新剧优先，且只有「DramaWave 近一周新剧」才额外提权。
+            # 分层：①DramaWave 近一周新剧 ②其它刚上线新剧(≤21天) ③其余全部剧。
+            # 关键修复：删除旧版「tier 2 = DramaWave 旧剧」这一档——DramaWave 的非新剧/
+            # 全部剧集不再无条件排在其它老剧之前，回到 tier 2 按适配/推广/综合分排。
+            # 层内按上线日期降序；整池统一排序，广场新剧候选在此组充分参与。
             def rank_new(c):
-                dw, new = _is_dramawave(c), _is_recent(c)
-                tier = 0 if (dw and new) else 1 if new else 2 if dw else 3
+                tier = 0 if _is_dw_recent(c) else 1 if _is_recent(c) else 2
                 return (tier,
                         _pub_key(c),
                         -c["fits"].get(gb, 0) if c["fits"].get(gb, 0) > 0 else 99,
@@ -621,12 +634,14 @@ def recommend(ctx, want_per_group: int = MAX_PER_GROUP) -> dict:
         "v2_rule": {
             "new_first": {
                 "groups": list(NEW_FIRST_GROUPS), "days": NEW_DRAMA_DAYS,
+                "dramawave_recent_days": DRAMAWAVE_RECENT_DAYS,
                 "rows": sum(1 for r in rows if base_group(r["group"]) in NEW_FIRST_GROUPS),
                 "new_rows": sum(1 for r in rows if base_group(r["group"]) in NEW_FIRST_GROUPS and r.get("is_new")),
-                "dramawave_new_rows": sum(1 for r in rows
-                                           if base_group(r["group"]) in NEW_FIRST_GROUPS
-                                           and r.get("dramawave") and r.get("is_new")),
-                "rule": "养号/弃用组/新号组：整池按刚上线新剧优先（上线日期降序），其中 DramaWave 剧场新剧再提权",
+                "dramawave_recent_rows": sum(1 for r in rows
+                                              if base_group(r["group"]) in NEW_FIRST_GROUPS
+                                              and r.get("dw_recent")),
+                "rule": ("养号/弃用组/新号组：①DramaWave 近一周新剧优先 ②其它刚上线新剧"
+                         "（上线日期降序）③其余；DramaWave 非新剧/旧剧不再提权"),
             },
             "yc_group": {
                 "group": YC_GROUP,
@@ -784,6 +799,7 @@ def _row(g, c, ctx) -> dict:
         "yc_hot": bool(c.get("yc_hot")),
         "dramawave": _is_dramawave(c),
         "is_new": _is_recent(c),
+        "dw_recent": _is_dw_recent(c),
         "ep": c.get("ep") or "—", "src": c["src"],
         "_c": c, "_score": c["score"],
         "orders": (c.get("orders") or {}).get("count") or 0,
@@ -798,11 +814,11 @@ def _reason(r, ctx) -> str:
     parts = []
     if SIG_TEXT.get(r.get("_sig")):
         parts.append(SIG_TEXT[r["_sig"]])
-    # v2.0.0：新剧优先组 / YC新剧组的推荐理由标注
+    # v2.0.1：新剧优先组 / YC新剧组的推荐理由标注
     gb = base_group(r["group"])
     if gb in NEW_FIRST_GROUPS and r.get("is_new"):
-        if r.get("dramawave"):
-            parts.append("⭐DramaWave 新剧优先")
+        if r.get("dw_recent"):
+            parts.append("⭐DramaWave 近一周新剧优先")
         else:
             parts.append("新剧优先")
     if gb == YC_GROUP and r.get("yc_hot"):
