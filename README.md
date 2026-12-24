@@ -35,6 +35,8 @@ Windows 桌面工具：填入你自己的**北斗矩阵发布 API Key**，一键
 
 1. 首次打开点击右上角「设置 API Key」，粘贴你的北斗 API Key（`bd_` 开头），点「测试连接」后保存。
    Key 只保存在本机 `%APPDATA%\BeidouReco\config.json`。
+   **v2.0.2：新版 MCP 网关地址已内置，请求头为 `x-api-key`（真实密钥）+ `Accept-Encoding: identity`；
+   请勿填写 `YOUR_API_KEY` 占位符，旧网关配置会在启动时自动迁移到新地址。**
 2. 点「拉取 / 刷新数据」：拉取发布组、9 库素材库存、出单（按剧聚合）、**全量 20 个剧场广场**、
    运营看板（二组+三组）、上新监控面板、**剧场官方热榜**（全程约 2~3 分钟，有实时日志）。
 3. 点「生成推荐」：按分组紧张度出推荐表，可导出 CSV / 复制 Markdown 表格。
@@ -113,6 +115,24 @@ core/hotlist.py    官方热榜抓取（FlickReels 等剧场官网推荐位，�
 web/               前端（原生 HTML/JS/CSS，暗色主题）
 assets/            剧目题材库（genre_map / worldview_map）+ 题材×剧场矩阵 matrix_v2.json
 ```
+
+## v2.0.2 更新（修复：MCP 网关地址更换导致无法接入北斗数据）
+
+按新 MCP 配置替换旧网关地址与请求头，确保配置、默认值、运行时请求三处一致：
+
+- **新地址（默认与运行时唯一使用）**：
+  `http://gw-dcl1onmm1hkudbgtrtkg-yizpb0zjkbawwv0t13-cn-beijing.alicloudapi.com/mcp-servers/beidou-matrix-publish`
+- **请求头**：`x-api-key` = 用户真实北斗 API Key（`bd_` 开头）、`Accept-Encoding: identity`；
+  `Content-Type: application/json` 与 `Accept: application/json, text/event-stream` 为 JSON-RPC 必需头保留。
+- **旧地址自动迁移**：`normalize_url()` 把旧配置中的任意历史北斗网关地址自动归一到新地址，
+  `load_config()` / `save_config()` / `State.mcp()` / `_test()` 全部走该函数，运行时无旧地址残留。
+- **占位符防护**：`YOUR_API_KEY` 等模板占位符一律视为未配置，不会写入配置、不会作为 `x-api-key` 发出；
+  设置界面与 `/api/test` 会给出明确提示。
+- 设置弹窗展示当前 MCP 网关地址；`/api/health`、`/api/status`、`--selftest` 均输出地址与请求头核对信息。
+
+改动文件：`core/mcp.py`（`DEFAULT_URL` / `DEFAULT_HEADERS` / `LEGACY_URLS` / `normalize_url()` / `is_placeholder_key()`）、
+`app.py`（版本 2.0.2、配置迁移与占位符校验、selftest 新增 `mcp_check`）、`web/index.html`、`web/app.js`、`README.md`。
+推荐排序口径（v2.0.1）与其它功能均不变。
 
 ## v2.0.1 更新（修复：DramaWave 仅「近一周新剧」提权，非新剧不无条件优先）
 
