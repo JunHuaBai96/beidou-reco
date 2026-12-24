@@ -175,7 +175,8 @@
     <label>北斗 API Key <span class="req">必填</span>
       <input id="apiKey" type="password" placeholder="bd_xxxxxxxxxxxxxxxx"/>
     </label>
-    <p class="tip">Key 只保存在本机 <code>%APPDATA%\BeidouReco\config.json</code>，不会上传到任何地方。</p>
+    <p class="tip">Key 只保存在本机 <code>%APPDATA%\BeidouReco\config.json</code>，不会上传到任何地方。请填真实 <code>bd_</code> 开头密钥，<b>不要填 <code>YOUR_API_KEY</code> 占位符</b>。</p>
+    <p class="tip">MCP 网关（v2.0.2 新地址）：<code id="mcpUrl">…</code>；请求头 <code>x-api-key</code> + <code>Accept-Encoding: identity</code>。</p>
     <details>
       <summary>飞书四表同步（可选）· 接入检测</summary>
       <p class="tip">不填也能用：推荐将退回 MCP + 看板 + 监控面板三源。填入飞书自建应用的 App ID / Secret（需多维表格、电子表格只读权限 + 文档协作者）后，点「检测接入能力」逐表验证，明确告诉你哪张能接、哪张不能接、缺什么。</p>
