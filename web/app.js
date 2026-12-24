@@ -538,10 +538,13 @@ async function saveSettings() {
   if (r.ok) {
     $("#fsSecret").value = "";
     if (r.feishu_configured) $("#fsSecret").placeholder = "已保存，留空则不修改";
+    if (r.mcp_url) $("#mcpUrl").textContent = r.mcp_url;
     state.lastFsCheck = null;
     $("#fsResult").classList.add("hidden");
     $("#modal").classList.add("hidden");
     refreshStatus();
+  } else {
+    $("#testMsg").textContent = r.error || "保存失败";
   }
 }
 async function testConn() {
@@ -639,6 +642,7 @@ function renderFsPill(st) {
 /* ---------- 事件 ---------- */
 document.addEventListener("DOMContentLoaded", async () => {
   const st = await api.get("/api/status");
+  if (st.cfg?.mcp_url) $("#mcpUrl").textContent = st.cfg.mcp_url;
   if (st.cfg?.masked) $("#apiKey").placeholder = st.cfg.masked;
   if (st.cfg?.feishu_app_id) $("#fsId").value = st.cfg.feishu_app_id;
   if (st.cfg?.feishu) $("#fsSecret").placeholder = "已保存，留空则不修改";
