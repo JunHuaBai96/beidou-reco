@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 """北斗矩阵发布 MCP 客户端（标准 JSON-RPC over HTTP）。
 
-网关：http://gw-.../mcp-servers/beidou-matrix-publish
-鉴权：headers 里 x-api-key = 用户自己的 API Key（bd_ 开头）
+网关（v2.0.2 新地址）：http://gw-dcl1onmm1hkudbgtrtkg-yizpb0zjkbawwv0t13-cn-beijing.alicloudapi.com/mcp-servers/beidou-matrix-publish
+请求头：x-api-key = 用户自己的真实 API Key（bd_ 开头）、Accept-Encoding = identity
+        严禁把配置模板里的 YOUR_API_KEY 占位符当作密钥发出
 注意：
   - 必须用 {"jsonrpc":"2.0","method":"tools/call"} 信封，裸 {"tool","args"} 会返回 202 空体
   - 工具返回的 content[0].text 是「# 标题\n\n"{json}"」包装，需要二次解包
@@ -16,8 +17,42 @@ import time
 import urllib.error
 import urllib.request
 
-DEFAULT_URL = ("http://gw-da5tlpem1hktoldq1bc0-w2wqzerrpavaetkkal-cn-beijing"
+# v2.0.2：新 MCP 网关地址（与 mcpServers.beidou-matrix-publish.url 一致）
+DEFAULT_URL = ("http://gw-dcl1onmm1hkudbgtrtkg-yizpb0zjkbawwv0t13-cn-beijing"
                ".alicloudapi.com/mcp-servers/beidou-matrix-publish")
+# 固定请求头（x-api-key 由用户真实密钥动态注入，绝不使用占位符）
+DEFAULT_HEADERS = {"Accept-Encoding": "identity"}
+# 历史网关识别特征（不含旧地址字面串）：任意旧 gw-*.alicloudapi.com 北斗网关自动迁移到新地址
+LEGACY_PATH = "/mcp-servers/beidou-matrix-publish"
+LEGACY_HOST_MARK = "alicloudapi.com"
+PLACEHOLDER_KEY_TOKENS = ("YOUR_API_KEY", "YOUR-API-KEY", "BD_XXXXXXXXXXXXXXXX", "XXX")
+
+
+def is_placeholder_key(key: str) -> bool:
+    """判断是否为未填写 / 占位符密钥（含 YOUR_API_KEY），不得用于真实请求。"""
+    s = (key or "").strip()
+    if not s:
+        return True
+    up = s.upper()
+    return any(tok in up for tok in PLACEHOLDER_KEY_TOKENS)
+
+
+def normalize_url(url: str = "") -> str:
+    """把空地址或任意历史北斗网关地址统一归一到新 DEFAULT_URL。"""
+    s = (url or "").strip()
+    if not s or "YOUR_MCP_URL" in s.upper():
+        return DEFAULT_URL
+    if (LEGACY_PATH in s and LEGACY_HOST_MARK in s and s != DEFAULT_URL):
+        return DEFAULT_URL
+    return s
+
+
+def mask_key(key: str) -> str:
+    """密钥脱敏显示（仅用于日志/界面展示，不用于请求）。"""
+    s = (key or "").strip()
+    if len(s) <= 8:
+        return "***"
+    return s[:4] + "***" + s[-4:]
 
 
 class McpError(Exception):
@@ -48,20 +83,31 @@ def _unwrap(text: str):
 
 class Mcp:
     def __init__(self, url: str = DEFAULT_URL, api_key: str = ""):
-        self.url = (url or DEFAULT_URL).strip()
-        self.api_key = (api_key or "").strip()
+        self.url = normalize_url(url)
+        # 占位符（含 YOUR_API_KEY）一律视为未配置，绝不作为请求密钥发出
+        self.api_key = "" if is_placeholder_key(api_key) else (api_key or "").strip()
         self._lock = threading.Lock()
         self._inited = False
         self.calls = 0
 
+    def effective_headers(self, mask: bool = True) -> dict:
+        """当前实际请求头（默认脱敏），用于配置一致性与自检核对。"""
+        h = dict(DEFAULT_HEADERS)
+        h["x-api-key"] = (mask_key(self.api_key) if mask and self.api_key
+                          else (self.api_key or "<未设置>"))
+        return h
+
     # ---------- 基础通信 ----------
     def _post(self, payload: dict, timeout: int = 90) -> dict:
+        if is_placeholder_key(self.api_key):
+            raise McpError("未填写有效 API Key（不能使用 YOUR_API_KEY 占位符，请填入真实 bd_ 开头密钥）")
         data = json.dumps(payload).encode()
         req = urllib.request.Request(self.url, data=data, method="POST")
         req.add_header("Content-Type", "application/json")
         req.add_header("Accept", "application/json, text/event-stream")
+        for hk, hv in DEFAULT_HEADERS.items():
+            req.add_header(hk, hv)
         req.add_header("x-api-key", self.api_key)
-        req.add_header("Accept-Encoding", "identity")
         with urllib.request.urlopen(req, timeout=timeout) as r:
             raw = r.read().decode("utf-8", "replace")
         if not raw.strip():
@@ -78,8 +124,8 @@ class Mcp:
     def initialize(self, force: bool = False) -> dict:
         if self._inited and not force:
             return {"ok": True}
-        if not self.api_key:
-            raise McpError("未填写 API Key")
+        if is_placeholder_key(self.api_key):
+            raise McpError("未填写有效 API Key（不能使用 YOUR_API_KEY 占位符，请填入真实 bd_ 开头密钥）")
         self._rpc("initialize", {
             "protocolVersion": "2024-11-05",
             "capabilities": {},
