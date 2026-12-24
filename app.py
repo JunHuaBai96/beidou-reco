@@ -26,11 +26,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from core import genre as G
 from core import reco
 from core import scout as SC
-from core.mcp import DEFAULT_URL, Mcp, McpError
+from core.mcp import DEFAULT_HEADERS, DEFAULT_URL, Mcp, McpError, is_placeholder_key, normalize_url
 from core.sources import Feishu
 
 APP_NAME = "北斗短剧素材推荐助手"
-VERSION = "2.0.1"
+VERSION = "2.0.2"
 DEFAULT_PORT = 18765
 
 APP_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "BeidouReco")
@@ -53,12 +53,27 @@ def load_config() -> dict:
         pass
     if os.environ.get("BEIDOU_API_KEY"):
         cfg["api_key"] = os.environ["BEIDOU_API_KEY"]
+    # v2.0.2：旧网关地址自动迁移到新地址；占位符密钥一律清空，绝不作为请求密钥使用
+    cfg["mcp_url"] = normalize_url(cfg.get("mcp_url"))
+    if is_placeholder_key(cfg.get("api_key")):
+        cfg["api_key"] = ""
+    # 磁盘配置若仍含旧地址或占位符，自动回写规整后的配置，杜绝残留
+    try:
+        old = json.load(open(CONFIG_PATH, encoding="utf-8"))
+        if (old.get("mcp_url") != cfg["mcp_url"]
+                or old.get("api_key") != cfg["api_key"]):
+            save_config(cfg)
+    except Exception:
+        pass
     return cfg
 
 
 def save_config(cfg: dict):
     keep = {k: cfg.get(k, "") for k in
             ("api_key", "feishu_app_id", "feishu_app_secret", "mcp_url", "port")}
+    keep["mcp_url"] = normalize_url(keep.get("mcp_url"))
+    if is_placeholder_key(keep.get("api_key")):
+        keep["api_key"] = ""
     keep["saved_by_version"] = VERSION  # Key 绑定时的程序版本，用于判断是否沿用旧状态
     json.dump(keep, open(CONFIG_PATH, "w", encoding="utf-8"),
               ensure_ascii=False, indent=2)
@@ -92,7 +107,7 @@ class State:
 
     def mcp(self, force_key: str = "") -> Mcp:
         key = force_key or self.cfg.get("api_key") or ""
-        return Mcp(self.cfg.get("mcp_url") or DEFAULT_URL, key)
+        return Mcp(normalize_url(self.cfg.get("mcp_url")), key)
 
     def feishu(self) -> Feishu:
         return Feishu(self.cfg.get("feishu_app_id"), self.cfg.get("feishu_app_secret"))
@@ -211,6 +226,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json(self._context_payload())
         elif p == "/api/health":
             self._json({"ok": True, "version": VERSION,
+                        "mcp_url": normalize_url(S.cfg.get("mcp_url")),
+                        "mcp_headers": dict(DEFAULT_HEADERS),
                         "config_version": S.cfg.get("saved_by_version") or "",
                         "config_legacy": bool(S.cfg.get("api_key") and not S.cfg.get("saved_by_version")),
                         "config_path": CONFIG_PATH})
@@ -260,16 +277,28 @@ class Handler(BaseHTTPRequestHandler):
     # ---- 业务 ----
     def _settings(self, body: dict) -> dict:
         changed_fs = False
+        placeholder_rejected = False
         for k in ("api_key", "feishu_app_id", "feishu_app_secret"):
             if k in body:
                 new = (body.get(k) or "").strip()
+                if k == "api_key" and is_placeholder_key(new) and new:
+                    # 明确拒绝 YOUR_API_KEY 之类的占位符，不写入配置
+                    placeholder_rejected = True
+                    continue
                 if k.startswith("feishu_") and new != S.cfg.get(k):
                     changed_fs = True
                 S.cfg[k] = new
+        if "mcp_url" in body:
+            S.cfg["mcp_url"] = normalize_url(body.get("mcp_url"))
         save_config(S.cfg)
         if changed_fs:
             S.feishu_check = None       # 凭证变了，旧检测结果作废
-        return {"ok": True, "masked": mask_key(S.cfg.get("api_key", "")),
+        return {"ok": not placeholder_rejected,
+                "error": ("不能使用 YOUR_API_KEY 占位符作为密钥，请填入真实 bd_ 开头 API Key"
+                          if placeholder_rejected else ""),
+                "masked": mask_key(S.cfg.get("api_key", "")),
+                "mcp_url": normalize_url(S.cfg.get("mcp_url")),
+                "mcp_headers": dict(DEFAULT_HEADERS),
                 "feishu_configured": bool(S.cfg.get("feishu_app_id")
                                           and S.cfg.get("feishu_app_secret"))}
 
@@ -294,16 +323,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def _test(self, body: dict) -> dict:
         key = (body.get("api_key") or S.cfg.get("api_key") or "").strip()
-        if not key:
-            return {"ok": False, "error": "请先填写 API Key"}
+        if is_placeholder_key(key):
+            return {"ok": False, "error": ("请先填写真实 bd_ 开头 API Key"
+                                           "（不能使用 YOUR_API_KEY 占位符）")}
         try:
-            m = Mcp(S.cfg.get("mcp_url") or DEFAULT_URL, key)
+            m = Mcp(normalize_url(S.cfg.get("mcp_url")), key)
             m.initialize(force=True)
             info = m.body("get_api_fb_user_info", {}) if _has_tool(m, "get_api_fb_user_info") else {}
             groups = m.groups()
             return {"ok": True, "groups": len(groups),
                     "user": (info.get("data") or {}).get("nickname") or "",
-                    "masked": mask_key(key)}
+                    "masked": mask_key(key), "mcp_url": m.url}
         except Exception as e:
             return {"ok": False, "error": str(e)}
 
@@ -339,7 +369,8 @@ class Handler(BaseHTTPRequestHandler):
         out["cfg"] = {"masked": mask_key(S.cfg.get("api_key", "")),
                       "feishu": bool(S.cfg.get("feishu_app_id") and S.cfg.get("feishu_app_secret")),
                       "feishu_app_id": S.cfg.get("feishu_app_id", ""),
-                      "mcp_url": S.cfg.get("mcp_url") or DEFAULT_URL,
+                      "mcp_url": normalize_url(S.cfg.get("mcp_url")),
+                      "mcp_headers": dict(DEFAULT_HEADERS),
                       "key_bound_version": ((S.cfg.get("saved_by_version") or "≤1.1.0（旧版写入）")
                                             if S.cfg.get("api_key") else ""),
                       "key_is_legacy": bool(S.cfg.get("api_key") and not S.cfg.get("saved_by_version"))}
@@ -598,8 +629,35 @@ def selftest() -> int:
                  and report["v2_check"]["dw_recent_fn_ok"]
                  and report["v2_check"]["is_recent_fn_ok"]
                  and report["v2_check"]["is_dramawave_fn_ok"])
+        # v2.0.2：新 MCP 地址/请求头/占位符防护自检
+        from core import mcp as _M
+        _old_like = ("http://gw-oldgateway-placeholder-cn-beijing.alicloudapi.com"
+                     + _M.LEGACY_PATH)
+        _ph = Mcp(DEFAULT_URL, "YOUR_API_KEY")
+        _ph_rejected = False
+        try:
+            _ph.initialize()
+        except McpError:
+            _ph_rejected = True
+        _eff = m.effective_headers(mask=False)
+        report["mcp_check"] = {
+            "url": m.url,
+            "headers": dict(DEFAULT_HEADERS),
+            "url_is_new": m.url == DEFAULT_URL and DEFAULT_URL.endswith(_M.LEGACY_PATH),
+            "no_legacy_url": (m.url == DEFAULT_URL
+                              and normalize_url(S.cfg.get("mcp_url")) == DEFAULT_URL),
+            "headers_ok": (DEFAULT_HEADERS.get("Accept-Encoding") == "identity"
+                           and _eff.get("Accept-Encoding") == "identity"
+                           and bool(_eff.get("x-api-key"))),
+            "legacy_url_migrated": normalize_url(_old_like) == DEFAULT_URL,
+            "placeholder_rejected": (_ph.api_key == "" and _ph_rejected
+                                     and is_placeholder_key("YOUR_API_KEY")
+                                     and not is_placeholder_key("bd_example_key")),
+        }
+        ok_mcp = all(v for k, v in report["mcp_check"].items()
+                     if k not in ("url", "headers"))
         report["ok"] = (report["recommend_rows"] > 0 and report["assign_rows"] == 2
-                        and ok_promo and ok_v2)
+                        and ok_promo and ok_v2 and ok_mcp)
     except Exception as e:
         report["error"] = "%s: %s" % (type(e).__name__, e)
         report["trace"] = traceback.format_exc()[-1500:]
