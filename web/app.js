@@ -142,11 +142,28 @@ function renderReco(data) {
   rows.forEach(r => { cnt[r.group] = (cnt[r.group] || 0) + 1; });
   const cntText = Object.entries(cnt)
     .map(([g, n]) => `${g.split("|").pop()} ${n}`).join(" · ");
+  /* v2.1.0：看板单日展示统一格式化——缺日期显示「暂无数据」，订单数/金额绝不出现 null 或假 ¥0 */
+  const fmtDay = (x, label) => {
+    if (!x || !x.date) return `${label}：暂无数据`;
+    const n = Number(x.order_count ?? 0);
+    const a = Number(x.amount ?? 0);
+    return `${label} ${esc(x.date)}：${n} 单 ¥${a.toFixed(2)}`;
+  };
+  const dashLine = [
+    fmtDay(d.yesterday, "二组看板昨日" + (d.degraded ? "（缓存）" : "")),
+    fmtDay(d.today, "二组看板今日"),
+    fmtDay(d.team_yesterday, "三组看板昨日" + (d.team_degraded ? "（网关异常·缓存）" : "")),
+    fmtDay(d.team_today, "三组看板今日"),
+  ].join("；");
+  const or = s.order_rank || {};
+  const orLine = or.rows
+    ? `条均订单榜（VPN）：${esc(or.generated || "缓存")} · 榜上 ${or.rows} 部 · 本次推荐命中 ${or.in_reco || 0} 部${or.degraded ? "（沿用缓存）" : ""}`
+    : "条均订单榜：暂不可用（VPN 抓取失败，未参与加权）";
   $("#recoMeta").innerHTML =
     `数据时间 ${esc(s.generated || "")}；每组条数：目标 ${esc(s.per_group ?? "-")}（实际 ${esc(cntText || "-")}）` +
     `；数据源：${Object.entries(s.sources || {}).map(([k, v]) => `${esc(k)} ${esc(v)}`).join(" · ")}` +
-    (d.yesterday ? `<br/>二组看板${d.degraded ? "（缓存）" : ""} 昨日 ${esc(d.yesterday.date)}：${d.yesterday.order_count} 单 ¥${d.yesterday.amount}；今日：${d.today?.order_count ?? "-"} 单 ¥${d.today?.amount ?? "-"}` : "") +
-    (d.team_yesterday ? `<br/>三组看板${d.team_degraded ? "（网关异常·缓存）" : ""} 昨日 ${esc(d.team_yesterday.date)}：${d.team_yesterday.order_count} 单 ¥${d.team_yesterday.amount}；今日：${d.team_today?.order_count ?? "-"} 单 ¥${d.team_today?.amount ?? "-"}` : "") +
+    `<br/>${orLine}` +
+    `<br/>${dashLine}` +
     (s.feishu && s.feishu.configured && (s.feishu.core_ok || 0) < (s.feishu.core_total || 4)
       ? `<br/><span style="color:var(--warn)">飞书接入 ${s.feishu.core_ok}/${s.feishu.core_total}，未接入：${esc((s.feishu.blocked || []).join("、"))}（这些源未参与加权，建议去设置里检测修复）</span>` : "") +
     (s.errors && s.errors.length ? `<br/><span style="color:var(--warn)">注意：${esc(s.errors.join("；"))}</span>` : "");
@@ -155,7 +172,7 @@ function renderReco(data) {
   if (!rows.length) { t.innerHTML = `<tbody><tr><td class="empty">暂无推荐，请先拉取数据</td></tr></tbody>`; return; }
   t.innerHTML = `<thead><tr>
       <th>所属分组</th><th>剧目名称</th><th>上线时间</th><th>剧目类型</th>
-      <th>题材类型</th><th>剧场</th><th>推广</th><th>推荐理由</th><th>优先级</th>
+      <th>题材类型</th><th>剧场</th><th>推广</th><th>近3天订单</th><th>推荐理由</th><th>优先级</th>
     </tr></thead><tbody>` + rows.map(r => `<tr>
       <td><span class="gtag">${esc(r.group)}</span></td>
       <td class="name">${esc(r.name)}${r.ep && r.ep !== "—" ? `<div class="muted">${esc(r.ep)} 集</div>` : ""}</td>
@@ -164,6 +181,7 @@ function renderReco(data) {
       <td>${tagsHtml(r.tags)}</td>
       <td>${esc(r.theater)}</td>
       <td>${esc(r.promoter)}</td>
+      <td>${r.rank3_orders ? `${r.rank3_orders} 单<div class="muted">¥${Number(r.rank3_amount || 0).toFixed(2)}</div>` : "—"}</td>
       <td class="reason">${esc(r.reason)}</td>
       <td><span class="pri ${esc(r.priority)}">${esc(r.priority)}</span></td>
     </tr>`).join("") + `</tbody>`;
@@ -195,9 +213,10 @@ function renderAssign(data) {
 function toMarkdown(rows, mode) {
   if (!rows.length) return "";
   if (mode === "reco") {
-    const head = ["所属分组", "剧目名称", "上线时间", "剧目类型", "题材", "剧场", "推广", "推荐理由", "优先级"];
+    const head = ["所属分组", "剧目名称", "上线时间", "剧目类型", "题材", "剧场", "推广", "近3天订单", "近3天金额", "推荐理由", "优先级"];
     return "| " + head.join(" | ") + " |\n|" + head.map(() => "---").join("|") + "|\n" +
-      rows.map(r => "| " + [r.group, r.name, r.pub, r.type, (r.tags || []).join("、"), r.theater, r.promoter, r.reason, r.priority]
+      rows.map(r => "| " + [r.group, r.name, r.pub, r.type, (r.tags || []).join("、"), r.theater, r.promoter,
+        r.rank3_orders || "—", r.rank3_orders ? Number(r.rank3_amount || 0).toFixed(2) : "—", r.reason, r.priority]
         .map(x => String(x ?? "").replace(/\|/g, "/")).join(" | ") + " |").join("\n");
   }
   if (mode === "scout") {
@@ -235,7 +254,8 @@ async function exportCsv(mode) {
     headers = ["排序", "剧", "平台", "题材分", "题材rel", "题材", "新鲜度", "BL?", "集数", "锁点", "分成%", "推广", "预评分", "等级", "建议", "核心钩子", "出单数", "出单额", "热榜来源", "重生证据", "依据"];
     fname = "找剧清单_";
   } else if (mode === "reco") {
-    cols = ["group", "name", "pub", "type", "tags", "theater", "promoter", "reason", "priority"];
+    cols = ["group", "name", "pub", "type", "tags", "theater", "promoter", "rank3_orders", "rank3_amount", "reason", "priority"];
+    headers = ["所属分组", "剧目名称", "上线时间", "剧目类型", "题材类型", "剧场", "推广", "近3天订单", "近3天金额", "推荐理由", "优先级"];
     fname = "按组推荐_";
   } else {
     cols = ["name", "group", "pub", "type", "tags", "theater", "promoter", "reason", "priority"];
