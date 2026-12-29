@@ -156,9 +156,11 @@ function renderReco(data) {
     fmtDay(d.team_today, "三组看板今日"),
   ].join("；");
   const or = s.order_rank || {};
-  const orLine = or.rows
+  const nf = (s.v2_rule && s.v2_rule.new_first) || {};
+  const orLine = (or.rows
     ? `条均订单榜（VPN）：${esc(or.generated || "缓存")} · 榜上 ${or.rows} 部 · 本次推荐命中 ${or.in_reco || 0} 部${or.degraded ? "（沿用缓存）" : ""}`
-    : "条均订单榜：暂不可用（VPN 抓取失败，未参与加权）";
+    : "条均订单榜：暂不可用（VPN 抓取失败，未参与加权）") +
+    (nf.feishu_new_pool ? ` · 飞书「上新剧集」表 ${nf.feishu_new_pool} 部（养号/弃用组推荐命中 ${nf.feishu_new_rows || 0} 部）` : "");
   $("#recoMeta").innerHTML =
     `数据时间 ${esc(s.generated || "")}；每组条数：目标 ${esc(s.per_group ?? "-")}（实际 ${esc(cntText || "-")}）` +
     `；数据源：${Object.entries(s.sources || {}).map(([k, v]) => `${esc(k)} ${esc(v)}`).join(" · ")}` +
@@ -175,7 +177,7 @@ function renderReco(data) {
       <th>题材类型</th><th>剧场</th><th>推广</th><th>近3天订单</th><th>推荐理由</th><th>优先级</th>
     </tr></thead><tbody>` + rows.map(r => `<tr>
       <td><span class="gtag">${esc(r.group)}</span></td>
-      <td class="name">${esc(r.name)}${r.ep && r.ep !== "—" ? `<div class="muted">${esc(r.ep)} 集</div>` : ""}</td>
+      <td class="name">${r.feishu_new ? `<span class="gtag hot-tag" title="飞书上新剧集表">📌飞书上新</span> ` : ""}${esc(r.name)}${r.ep && r.ep !== "—" ? `<div class="muted">${esc(r.ep)} 集</div>` : ""}</td>
       <td>${esc(r.pub)}</td>
       <td>${esc(r.type)}<div class="muted">${esc(r.type_why)}</div></td>
       <td>${tagsHtml(r.tags)}</td>
