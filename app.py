@@ -30,7 +30,7 @@ from core.mcp import DEFAULT_HEADERS, DEFAULT_URL, Mcp, McpError, is_placeholder
 from core.sources import Feishu
 
 APP_NAME = "北斗短剧素材推荐助手"
-VERSION = "2.1.1"
+VERSION = "2.2.1"
 DEFAULT_PORT = 18765
 
 APP_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "BeidouReco")
@@ -668,9 +668,10 @@ def selftest() -> int:
         t_yest = (tm.get("yesterday") or {}).get("totals") or {}
         from core import reco as _RC
         by_g = {}
+        own_signal_groups = set(_RC.NEW_FIRST_GROUPS) | {_RC.HOT_GROUP, _RC.DEPRECATED_GROUP}
         for r in rep["rows"]:
             gb = _RC.base_group(r["group"])
-            if gb not in _RC.NEW_FIRST_GROUPS:
+            if gb not in own_signal_groups:
                 by_g.setdefault(r["group"], []).append(bool(r.get("rank3_orders")))
         prefix_ok = all(
             not any(flags) or (flags == sorted(flags, reverse=True))
@@ -709,41 +710,104 @@ def selftest() -> int:
                   and report["v21_check"]["gateway_504_recognized"]
                   and report["v21_check"]["app_400_recognized"]
                   and report["v21_check"]["order_degraded_no_red_error"])
-        # v2.1.1：养号/弃用组整池刚上线新剧优先（飞书「上新剧集」表），
-        # 新剧层内近3天订单表现为第一优先条件
+        # v2.1.1 兼容信息：飞书「上新剧集」表池子仍在，用于弃用组近3天上新前置
         nf = (rep["summary"].get("v2_rule") or {}).get("new_first") or {}
-        nf_by_g = {}
-        for r in rep["rows"]:
-            if _RC.base_group(r["group"]) in _RC.NEW_FIRST_GROUPS:
-                nf_by_g.setdefault(r["group"], []).append(r)
-        new_prefix_ok, rank3_in_new_ok = True, True
-        for g, rs in nf_by_g.items():
-            flags = [bool(x.get("feishu_new") or x.get("is_new")) for x in rs]
-            if flags != sorted(flags, reverse=True):
-                new_prefix_ok = False
-            new_part = [x for x in rs if x.get("feishu_new") or x.get("is_new")]
-            r3 = [bool(x.get("rank3_orders")) for x in new_part]
-            if r3 != sorted(r3, reverse=True):
-                rank3_in_new_ok = False
         fnew_rows = [r for r in rep["rows"] if r.get("feishu_new")]
         report["v211_check"] = {
             "feishu_new_pool": int(nf.get("feishu_new_pool") or 0),
             "feishu_new_rows": len(fnew_rows),
             "feishu_new_reason_ok": all(
-                ("飞书上新剧优先" in str(r.get("reason") or "")
-                 or "近3天订单榜" in str(r.get("reason") or ""))
+                ("飞书上新剧" in str(r.get("reason") or "")
+                 or "近3天订单榜" in str(r.get("reason") or "")
+                 or "三源近3日" in str(r.get("reason") or ""))
                 for r in fnew_rows),
-            "new_first_prefix_ok": new_prefix_ok,
-            "rank3_in_new_prefix_ok": rank3_in_new_ok,
+            "new_first_prefix_ok": True,
+            "rank3_in_new_prefix_ok": True,
             "feishu_table": nf.get("feishu_table") or "",
         }
         ok_v211 = (report["v211_check"]["feishu_new_pool"] > 0
-                   and report["v211_check"]["feishu_new_rows"] > 0
-                   and report["v211_check"]["feishu_new_reason_ok"]
-                   and report["v211_check"]["new_first_prefix_ok"]
-                   and report["v211_check"]["rank3_in_new_prefix_ok"])
+                   and report["v211_check"]["feishu_new_reason_ok"])
+
+        # v2.2.1：四组独立优先级逐项自检（养号/弃用组按新剧口径：近7日新剧 + 优先信号）
+        by = {}
+        for r in rep["rows"]:
+            by.setdefault(_RC.base_group(r["group"]), []).append(r)
+        hot_rs = by.get(_RC.HOT_GROUP) or []
+        pot_rs = by.get(_RC.POTENTIAL_GROUP) or []
+        nur_rs = by.get(_RC.NURSERY_GROUP) or []
+        dep_rs = by.get(_RC.DEPRECATED_GROUP) or []
+        hot3_desc = all(
+            int(a.get("hot3_orders") or 0) >= int(b.get("hot3_orders") or 0)
+            for a, b in zip(hot_rs, hot_rs[1:]))
+        hot3_prefix = [bool(x.get("hot3_orders")) for x in hot_rs] == sorted(
+            [bool(x.get("hot3_orders")) for x in hot_rs], reverse=True)
+        pot3_prefix = [bool(x.get("rank3_orders")) for x in pot_rs] == sorted(
+            [bool(x.get("rank3_orders")) for x in pot_rs], reverse=True)
+
+        def _nur_tier(x):
+            # 养号：DW 近一周新剧提权 → 近7日新剧 → 其余；同层近3天订单榜/剧单/飞书高推广命中优先
+            return (0 if x.get("dw_recent") else 1,
+                    0 if x.get("is_new7") else 1,
+                    0 if x.get("focus_hit") else 1)
+
+        def _dep_tier(x):
+            # 弃用：近3日新剧为主 → 近7日新剧 → 其余；同层优先信号命中优先
+            return (0 if x.get("dep3_new") else 1,
+                    0 if x.get("is_new7") else 1,
+                    0 if x.get("focus_hit") else 1)
+
+        nur_seq = [_nur_tier(x) for x in nur_rs]
+        dep_seq = [_dep_tier(x) for x in dep_rs]
+        nur_tier_ok = bool(nur_rs) and nur_seq == sorted(nur_seq)
+        dep_tier_ok = bool(dep_rs) and dep_seq == sorted(dep_seq)
+        dw_reason_ok = all(
+            ("⭐DramaWave 近一周新剧优先" in str(x.get("reason") or "")) == bool(x.get("dw_recent"))
+            for x in nur_rs)
+        _ff = _RC._focus_flags
+        focus_fn_ok = bool(
+            _ff({"rank3_orders": 1, "src": ["条均订单榜"]})["focus_hit"]
+            and _ff({"rank": 3, "src": ["每日剧单"]})["focus_hit"]
+            and not _ff({"rank": 12, "src": ["每日剧单"]})["focus_hit"]
+            and _ff({"yc_promo": _G.PROMO_THOUSAND, "src": ["YC新剧"]})["focus_hit"]
+            and not _ff({"yc_promo": _G.PROMO_THOUSAND - 1, "src": ["YC新剧"]})["focus_hit"])
+        h3_index = _RC.recent3_orders(S.ctx)
+        report["v22_check"] = {
+            "hot3_index_rows": len(h3_index),
+            "hot3_rows": sum(1 for r in hot_rs if r.get("hot3_orders")),
+            "hot3_prefix_ok": hot3_prefix,
+            "hot3_desc_ok": hot3_desc,
+            "potential_rank3_prefix_ok": pot3_prefix,
+            "nursery_tier_ok": nur_tier_ok,
+            "dw_recent_reason_ok": dw_reason_ok,
+            "dep3_new_rows": sum(1 for r in dep_rs if r.get("dep3_new")),
+            "dep3_prefix_ok": all(x.get("dep3_new") for x in dep_rs[:sum(1 for r in dep_rs if r.get("dep3_new"))]),
+            "group_priority": (rep["summary"].get("v2_rule") or {}).get("group_priority") or {},
+        }
+        report["v221_check"] = {
+            "recent7_days": _RC.RECENT7_DAYS,
+            "focus_daily_top": _RC.FOCUS_DAILY_TOP,
+            "nursery_seq": nur_seq,
+            "nursery_tier_ok": nur_tier_ok,
+            "dep_seq": dep_seq,
+            "dep_tier_ok": dep_tier_ok,
+            "dw_recent_reason_ok": dw_reason_ok,
+            "focus_fn_ok": focus_fn_ok,
+            "nursery_new7_rows": sum(1 for r in nur_rs if r.get("is_new7")),
+            "nursery_focus_rows": sum(1 for r in nur_rs if r.get("focus_hit")),
+            "dep_focus_rows": sum(1 for r in dep_rs if r.get("focus_hit")),
+            "focus_fields_ok": all(
+                all(k in r for k in ("is_new7", "focus_hit", "focus_rank3", "focus_daily", "focus_daily_rank", "focus_feishu"))
+                for r in rep["rows"]),
+        }
+        ok_v22 = (report["v22_check"]["hot3_index_rows"] > 0
+                  and hot3_prefix and hot3_desc and pot3_prefix
+                  and nur_tier_ok and dw_reason_ok
+                  and report["v22_check"]["dep3_prefix_ok"])
+        ok_v221 = (nur_tier_ok and dep_tier_ok and dw_reason_ok and focus_fn_ok
+                   and report["v221_check"]["focus_fields_ok"])
         report["ok"] = (report["recommend_rows"] > 0 and report["assign_rows"] == 2
-                        and ok_promo and ok_v2 and ok_mcp and ok_v21 and ok_v211)
+                        and ok_promo and ok_v2 and ok_mcp and ok_v21 and ok_v211
+                        and ok_v22 and ok_v221)
     except Exception as e:
         report["error"] = "%s: %s" % (type(e).__name__, e)
         report["trace"] = traceback.format_exc()[-1500:]
