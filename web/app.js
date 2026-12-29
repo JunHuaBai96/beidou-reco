@@ -160,7 +160,8 @@ function renderReco(data) {
   const orLine = (or.rows
     ? `条均订单榜（VPN）：${esc(or.generated || "缓存")} · 榜上 ${or.rows} 部 · 本次推荐命中 ${or.in_reco || 0} 部${or.degraded ? "（沿用缓存）" : ""}`
     : "条均订单榜：暂不可用（VPN 抓取失败，未参与加权）") +
-    (nf.feishu_new_pool ? ` · 飞书「上新剧集」表 ${nf.feishu_new_pool} 部（养号/弃用组推荐命中 ${nf.feishu_new_rows || 0} 部）` : "");
+    `<br/>v2.2.1 各组优先：热门=自己+二组+三组近3日出单（命中 ${nf.hot3_rows || 0} 部）；潜力=保留近3天订单榜优先；养号/弃用=近7日新剧为主，近3天订单榜/每日剧单排名高/飞书「上新剧集」高推广优先（养号命中 ${nf.nursery_focus_rows || 0} 部 · 弃用 ${nf.dep_focus_rows || 0} 部）；养号 DramaWave 近一周（≤7天）新剧提权（⭐）；弃用以近3日新剧为主（命中 ${nf.dep3_new_rows || 0} 部）` +
+    (nf.feishu_new_pool ? ` · 飞书「上新剧集」表 ${nf.feishu_new_pool} 部` : "");
   $("#recoMeta").innerHTML =
     `数据时间 ${esc(s.generated || "")}；每组条数：目标 ${esc(s.per_group ?? "-")}（实际 ${esc(cntText || "-")}）` +
     `；数据源：${Object.entries(s.sources || {}).map(([k, v]) => `${esc(k)} ${esc(v)}`).join(" · ")}` +
@@ -174,15 +175,16 @@ function renderReco(data) {
   if (!rows.length) { t.innerHTML = `<tbody><tr><td class="empty">暂无推荐，请先拉取数据</td></tr></tbody>`; return; }
   t.innerHTML = `<thead><tr>
       <th>所属分组</th><th>剧目名称</th><th>上线时间</th><th>剧目类型</th>
-      <th>题材类型</th><th>剧场</th><th>推广</th><th>近3天订单</th><th>推荐理由</th><th>优先级</th>
+      <th>题材类型</th><th>剧场</th><th>推广</th><th>近3日三源</th><th>近3天订单</th><th>推荐理由</th><th>优先级</th>
     </tr></thead><tbody>` + rows.map(r => `<tr>
       <td><span class="gtag">${esc(r.group)}</span></td>
-      <td class="name">${r.feishu_new ? `<span class="gtag hot-tag" title="飞书上新剧集表">📌飞书上新</span> ` : ""}${esc(r.name)}${r.ep && r.ep !== "—" ? `<div class="muted">${esc(r.ep)} 集</div>` : ""}</td>
+      <td class="name">${r.dw_recent ? `<span class="gtag hot-tag" title="DramaWave 近一周新剧优先">⭐DW近一周</span> ` : ""}${r.focus_hit ? `<span class="gtag hot-tag" title="近3天订单榜/每日剧单排名高/飞书「上新剧集」高推广命中">📈优先信号</span> ` : ""}${r.feishu_new ? `<span class="gtag hot-tag" title="飞书上新剧集表">📌飞书上新</span> ` : ""}${r.dep3_new ? `<span class="gtag hot-tag" title="近3天上新">🆕3日</span> ` : ""}${esc(r.name)}${r.ep && r.ep !== "—" ? `<div class="muted">${esc(r.ep)} 集</div>` : ""}</td>
       <td>${esc(r.pub)}</td>
       <td>${esc(r.type)}<div class="muted">${esc(r.type_why)}</div></td>
       <td>${tagsHtml(r.tags)}</td>
       <td>${esc(r.theater)}</td>
       <td>${esc(r.promoter)}</td>
+      <td>${r.hot3_orders ? `${r.hot3_orders} 单<div class="muted">¥${Number(r.hot3_amount || 0).toFixed(2)}</div>` : "—"}</td>
       <td>${r.rank3_orders ? `${r.rank3_orders} 单<div class="muted">¥${Number(r.rank3_amount || 0).toFixed(2)}</div>` : "—"}</td>
       <td class="reason">${esc(r.reason)}</td>
       <td><span class="pri ${esc(r.priority)}">${esc(r.priority)}</span></td>
@@ -215,9 +217,10 @@ function renderAssign(data) {
 function toMarkdown(rows, mode) {
   if (!rows.length) return "";
   if (mode === "reco") {
-    const head = ["所属分组", "剧目名称", "上线时间", "剧目类型", "题材", "剧场", "推广", "近3天订单", "近3天金额", "推荐理由", "优先级"];
+    const head = ["所属分组", "剧目名称", "上线时间", "剧目类型", "题材", "剧场", "推广", "近3日三源单", "近3日三源金额", "近3天订单", "近3天金额", "推荐理由", "优先级"];
     return "| " + head.join(" | ") + " |\n|" + head.map(() => "---").join("|") + "|\n" +
       rows.map(r => "| " + [r.group, r.name, r.pub, r.type, (r.tags || []).join("、"), r.theater, r.promoter,
+        r.hot3_orders || "—", r.hot3_orders ? Number(r.hot3_amount || 0).toFixed(2) : "—",
         r.rank3_orders || "—", r.rank3_orders ? Number(r.rank3_amount || 0).toFixed(2) : "—", r.reason, r.priority]
         .map(x => String(x ?? "").replace(/\|/g, "/")).join(" | ") + " |").join("\n");
   }
@@ -256,8 +259,8 @@ async function exportCsv(mode) {
     headers = ["排序", "剧", "平台", "题材分", "题材rel", "题材", "新鲜度", "BL?", "集数", "锁点", "分成%", "推广", "预评分", "等级", "建议", "核心钩子", "出单数", "出单额", "热榜来源", "重生证据", "依据"];
     fname = "找剧清单_";
   } else if (mode === "reco") {
-    cols = ["group", "name", "pub", "type", "tags", "theater", "promoter", "rank3_orders", "rank3_amount", "reason", "priority"];
-    headers = ["所属分组", "剧目名称", "上线时间", "剧目类型", "题材类型", "剧场", "推广", "近3天订单", "近3天金额", "推荐理由", "优先级"];
+    cols = ["group", "name", "pub", "type", "tags", "theater", "promoter", "hot3_orders", "hot3_amount", "rank3_orders", "rank3_amount", "reason", "priority"];
+    headers = ["所属分组", "剧目名称", "上线时间", "剧目类型", "题材类型", "剧场", "推广", "近3日三源单", "近3日三源金额", "近3天订单", "近3天金额", "推荐理由", "优先级"];
     fname = "按组推荐_";
   } else {
     cols = ["name", "group", "pub", "type", "tags", "theater", "promoter", "reason", "priority"];
