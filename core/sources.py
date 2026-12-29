@@ -38,18 +38,23 @@ class GatewayError(RuntimeError):
 _GATEWAY_CODES = (429, 500, 502, 503, 504)
 
 
-def _get(url: str, timeout: int = 30, tries: int = 4) -> str:
-    """带退避重试的 GET。
+def _get(url: str, timeout: int = 30, tries: int = 4, vpn: bool = False) -> str:
+    """带退避重试的 GET（v2.1.0：请求级代理分流）。
 
+    - vpn=False（默认，二组/三组看板、上新监控等其它榜单）：强制直连，
+      忽略环境变量与系统代理，避免 VPN 开启时拖慢或误拦截国内看板。
+    - vpn=True：仅订单榜等需 VPN 的源显式走本机 v2rayN/xray 代理。
     看板挂在 WorkBuddy 应用网关后，偶发 502 Bad Gateway（tengine/CDN 层瞬态），
     单次请求会直接抛 HTTPError 502。这里对网关瞬态码做指数退避重试，
     全部失败才抛 GatewayError，交由上层沿用缓存降级。
     """
+    from . import orderrank as OR
+    opener = OR.vpn_opener() if vpn else OR.direct_opener()
     last = None
     for i in range(max(1, tries)):
         req = urllib.request.Request(url, headers={"User-Agent": UA})
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
+            with opener.open(req, timeout=timeout) as r:
                 return r.read().decode("utf-8", "replace")
         except urllib.error.HTTPError as e:
             last = "HTTP %d %s" % (e.code, (e.reason or "")[:40])
@@ -116,9 +121,20 @@ def fetch_team_dashboard() -> dict:
                                 if g.get("group_name")]
             dramas.append(y)
         out["dramas"] = dramas
+        # v2.1.0 修复：三组看板 days[].totals 实际是空对象 {}，顶层 totals 才是全期汇总。
+        # 若直接用 day.totals 会得到 order_count=null、sum_order_amount=0，
+        # 前端就显示「昨日 2026-12-26：null 单 ¥0；今日：- 单 ¥0」。
+        # 这里按当日 dramas[] 明细聚合出正确的订单数、订单金额与分成金额。
         t = dict(out.get("totals") or {})
         t["sum_order_amount"] = t.get("sum_order_amount", t.get("revenue", 0))
         t["sum_share_amount"] = t.get("sum_share_amount", t.get("share_amount", 0))
+        agg_count = sum(int(x.get("order_count") or 0) for x in dramas)
+        agg_amount = round(sum(float(x.get("sum_order_amount") or 0) for x in dramas), 2)
+        agg_share = round(sum(float(x.get("sum_share_amount") or 0) for x in dramas), 2)
+        t["order_count"] = int(t.get("order_count") or 0) or agg_count
+        t["sum_order_amount"] = round(float(t.get("sum_order_amount") or 0), 2) or agg_amount
+        t["sum_share_amount"] = round(float(t.get("sum_share_amount") or 0), 2) or agg_share
+        t["order_dramas"] = sum(1 for x in dramas if int(x.get("order_count") or 0) > 0)
         out["totals"] = t
         return out
 
