@@ -30,13 +30,20 @@ def base_group(name: str) -> str:
     return (name or "").split("|")[-1].strip()
 
 
-# v2.0.1 新剧优先组 / YC 新剧组口径
-NEW_FIRST_GROUPS = ("养号", "弃用组", "新号组")  # 养号/弃用组/新号组：刚上线新剧优先，尤其 DramaWave
+# v2.2.1 各组独立优先级口径
+HOT_GROUP = "热门"                               # 热门组：自己 + 二组 + 三组近3日出单多的剧为主
+POTENTIAL_GROUP = "潜力"                         # 潜力组：保留 v2.1.1 现有优先级
+NURSERY_GROUP = "养号"                           # 养号组：近7日新剧为主 + 优先信号，DW 近一周新剧再提权
+DEPRECATED_GROUP = "弃用组"                      # 弃用组：以最近三天上新的新剧为主
+NEW_FIRST_GROUPS = ("养号", "新号组")             # 刚上线新剧优先组（养号 v2.2.1 独立口径；新号组沿用旧口径）
 YC_GROUP = "YC新剧"                              # YC新剧组：飞书 YC 表推广达人数上千的剧优先
 NEW_DRAMA_DAYS = 21                              # 「刚上线」判定窗口
 DRAMAWAVE_APP = "dramawave"
-DRAMAWAVE_RECENT_DAYS = 7                        # v2.0.1：DramaWave「近一周新剧」优先窗口（仅此窗口内 DW 剧提权）
-FEISHU_NEW_KEY = "yc_new"                        # v2.1.1：飞书「上新剧集」表（Px5Ab0oIyaeVMYsgwaGceJPrn9f / tblPbjDnpw1e1C8V）
+DRAMAWAVE_RECENT_DAYS = 7                        # DramaWave「近一周新剧」优先窗口（仅此窗口内 DW 剧提权）
+RECENT3_DAYS = 3                                 # 热门组三源近3日出单 / 弃用组近3天上新窗口
+RECENT7_DAYS = 7                                 # v2.2.1 养号/弃用组「近7日新剧」主窗口
+FOCUS_DAILY_TOP = 5                              # v2.2.1 每日剧单「排名高」：Top5（与 _signal 口径一致）
+FEISHU_NEW_KEY = "yc_new"                        # 飞书「上新剧集」表（Px5Ab0oIyaeVMYsgwaGceJPrn9f / tblPbjDnpw1e1C8V）
 
 
 def _pub_date(c):
@@ -74,17 +81,108 @@ def _is_dw_recent(c) -> bool:
     return _is_dramawave(c) and _is_recent(c, DRAMAWAVE_RECENT_DAYS)
 
 
+def _is_dep_new(c) -> bool:
+    """v2.2.0：弃用组「最近三天上新」判定（上线日在今天起 0/1/2 天前）。"""
+    d = _pub_date(c)
+    if not d:
+        return False
+    try:
+        return 0 <= (datetime.date.today() - d).days < RECENT3_DAYS
+    except Exception:
+        return False
+
+
 def _pub_key(c):
     """上线日期排序键：越新越小（升序排前），缺失排最后。"""
     d = _pub_date(c)
     return -d.toordinal() if d else 99999999
 
 
-def feishu_new_index(rows: list) -> dict:
-    """v2.1.1：飞书「上新剧集」表 → {n3(剧名): {pub, week, promo, theater}}。
+def _is_recent7(c) -> bool:
+    """v2.2.1：近7日新剧（养号/弃用组主窗口）。"""
+    return _is_recent(c, RECENT7_DAYS)
 
-    同剧多周同步取推广人数更高/上线更新的一条；用于养号/弃用组整池新剧优先
-    识别「飞书表上新的剧」，与近3天订单榜表现共同决定优先顺序。
+
+def _focus_flags(c) -> dict:
+    """v2.2.1：养号/弃用组近7日新剧的「优先信号」（任一命中即前置）：
+
+    ① 近3天订单榜命中（近15日/7日全剧场条均订单榜 · 近3天有单）
+    ② 每日剧单排名高（Top5 或带推荐备注）
+    ③ 飞书「上新剧集」表高推广（推广达人数 ≥ 1000）
+    """
+    r3 = int(c.get("rank3_orders") or 0)
+    srcs = c.get("src") or []
+    d = int(c.get("rank") or 0) if "每日剧单" in srcs else 0
+    daily_high = bool((d and d <= FOCUS_DAILY_TOP) or (d and c.get("notes")))
+    ycp = int(c.get("yc_promo") or 0)
+    feishu_hot = bool(G.promo_hot(ycp))
+    return {"focus_rank3": r3 > 0, "focus_daily": daily_high,
+            "focus_daily_rank": d if daily_high else 0,
+            "focus_feishu": feishu_hot,
+            "focus_hit": r3 > 0 or daily_high or feishu_hot}
+
+
+def _focus_key(c) -> tuple:
+    """优先信号排序键（越小越前）：命中优先 → 订单榜单量/条均 → 剧单名次 → 飞书推广。"""
+    f = c.get("_focus") or _focus_flags(c)
+    return (0 if f["focus_hit"] else 1,
+            -(1 if f["focus_rank3"] else 0),
+            -int(c.get("rank3_orders") or 0),
+            -float(c.get("rank3_avg") or 0),
+            int(f["focus_daily_rank"] or 999),
+            -(1 if f["focus_feishu"] else 0),
+            -int(c.get("yc_promo") or 0))
+
+
+def recent3_orders(ctx, days: int = RECENT3_DAYS) -> dict:
+    """v2.2.0：热门组「自己 + 二组 + 三组」近3日出单合并（按剧）。
+
+    · 二组/三组看板：取各自 days 最后 3 个自然日的 dramas[].order_count；
+    · 自己（个人后台出单）：取 last_order_at 落在近 3 个自然日内的出单数。
+    返回 {n3(剧名): {count, amount, self, dash2, dash3, name}}。
+    """
+    out = {}
+
+    def cell(k, name=""):
+        o = out.setdefault(k, {"count": 0, "amount": 0.0, "self": 0,
+                               "dash2": 0, "dash3": 0, "name": ""})
+        if name and not o["name"]:
+            o["name"] = name
+        return o
+
+    for src, key in (("dashboard", "dash2"), ("team_dashboard", "dash3")):
+        ds = sorted((ctx.get(src) or {}).get("days") or [],
+                    key=lambda x: x.get("date") or "")[-days:]
+        for d in ds:
+            for x in d.get("dramas") or []:
+                k = G.n3(x.get("serial_name"))
+                if not k:
+                    continue
+                o = cell(k, x.get("serial_name"))
+                c = int(x.get("order_count") or 0)
+                o[key] += c
+                o["count"] += c
+                o["amount"] += float(x.get("sum_order_amount") or 0)
+
+    floor = (datetime.date.today() - datetime.timedelta(days=days - 1)).isoformat()
+    for k, o in (ctx.get("orders") or {}).items():
+        last = str(o.get("last") or "")[:10]
+        if not last or last < floor:
+            continue
+        c = int(o.get("count") or 0)
+        if c <= 0:
+            continue
+        cell(k, o.get("name") or "")["self"] += c
+        cell(k)["count"] += c
+        cell(k)["amount"] += float(o.get("amount") or 0)
+    return out
+
+
+def feishu_new_index(rows: list) -> dict:
+    """飞书「上新剧集」表 → {n3(剧名): {pub, week, promo, theater}}。
+
+    同剧多周同步取推广人数更高/上线更新的一条；用于弃用组近3天上新新剧
+    的上线日期补全与同档前置识别。
     """
     out = {}
     for r in rows or []:
@@ -400,12 +498,14 @@ def recommend(ctx, want_per_group: int = MAX_PER_GROUP) -> dict:
     fs = ctx.get("feishu") or {}
     dash = ctx.get("dashboard") or {}
     team = ctx.get("team_dashboard") or {}
-    # v2.1.0：近15日/7日全剧场条均订单榜（VPN 抓取），近3天订单表现为优先条件
+    # 近15日/7日全剧场条均订单榜（VPN 抓取）：潜力组第一优先、弃用组别级参考
     orank = (ctx.get("order_rank") or {}).get("by_name") or {}
-    # v1.9.0：飞书 YC 新剧表推广达人数索引（高推广剧倾向，与「找新剧」同口径）
+    # 飞书 YC 新剧表推广达人数索引（高推广剧倾向，与「找新剧」同口径）
     fpromo = G.feishu_promo_index(fs.get(FEISHU_NEW_KEY) or [])
-    # v2.1.1：飞书「上新剧集」表上新剧索引（养号/弃用组整池新剧优先参考）
+    # 飞书「上新剧集」表索引（弃用组近3天上新新剧的日期补全与同档前置）
     fnew = feishu_new_index(fs.get(FEISHU_NEW_KEY) or [])
+    # v2.2.0：热门组三源近3日出单（自己 + 二组 + 三组）
+    h3 = recent3_orders(ctx)
 
     # 昨日/今日出单：二组 + 三组看板合并（跨看板同剧累加）
     def dash_orders(day_key):
@@ -579,7 +679,7 @@ def recommend(ctx, want_per_group: int = MAX_PER_GROUP) -> dict:
                     break
         c["yc_promo"] = yc_n
         c["yc_hot"] = G.promo_hot(yc_n)
-        # v2.1.1：任意来源的同名剧，只要在飞书「上新剧集」表内即标记为飞书上新剧
+        # 任意来源的同名剧，只要在飞书「上新剧集」表内即标记为飞书上新剧
         fn = fnew.get(k)
         if fn:
             c["feishu_new"] = True
@@ -591,7 +691,15 @@ def recommend(ctx, want_per_group: int = MAX_PER_GROUP) -> dict:
         c["orders"] = orders.get(k)
         c["y_order"] = y_orders.get(k)
         c["t_order"] = t_orders.get(k)
-        # v2.1.0：条均订单榜近3天表现（同组内前置并加权）
+        # v2.2.0：热门组「自己 + 二组 + 三组」近3日出单
+        ho = h3.get(k) or {}
+        c["hot3_orders"] = int(ho.get("count") or 0)
+        c["hot3_amount"] = float(ho.get("amount") or 0)
+        c["hot3_self"] = int(ho.get("self") or 0)
+        c["hot3_dash2"] = int(ho.get("dash2") or 0)
+        c["hot3_dash3"] = int(ho.get("dash3") or 0)
+        c["dep3_new"] = _is_dep_new(c)
+        # 条均订单榜近3天表现（潜力组第一优先、其余组按各组规则参考）
         o3 = orank.get(k) or {}
         c["orank"] = o3 or None
         c["rank3_orders"] = int(o3.get("orders3") or 0)
@@ -601,6 +709,9 @@ def recommend(ctx, want_per_group: int = MAX_PER_GROUP) -> dict:
         c["rank3_rank"] = int(o3.get("rank") or 0)
         c["rank3_table"] = o3.get("table") or ""
         c["stock"] = lidx.get(k) or []
+        # v2.2.1：养号/弃用组近7日新剧「近3天订单榜/剧单排名/飞书高推广」优先信号（依赖 yc_promo/rank3/rank）
+        c["_focus"] = _focus_flags(c)
+        c["focus_hit"] = c["_focus"]["focus_hit"]
         if (not c.get("ep") or int(c["ep"] or 0) < 5):
             totals = [int(x.get("total") or 0) for x in c["stock"]]
             if totals and max(totals) > 0:
@@ -613,12 +724,13 @@ def recommend(ctx, want_per_group: int = MAX_PER_GROUP) -> dict:
         c["fits"] = _fits(c)
 
     # ---- 分组分配：同一剧目允许跨组重复（各组独立选，不全局去重）----
-    # v2.0.0：
-    #  · 养号/弃用组/新号组（NEW_FIRST_GROUPS）：整池优先「刚上线的新剧」，
-    #    其中 DramaWave 剧场的新剧再提权（尤其是），其后按题材适配/高推广/综合分。
-    #  · YC新剧组（YC_GROUP）：飞书 YC 表推广达人数上千（>=1000）的剧优先，
-    #    同档按推广人数降序，再按上线新/适配/综合分。
-    #  · 其余组：保持 v1.9.0 口径（题材适配 → 高推广 → 综合分）。
+    # v2.2.1 各组独立优先级：
+    #  · 热门组：自己（个人后台）+ 二组 + 三组近3日出单多的剧为主；
+    #  · 潜力组：保留 v2.1.1 现有优先级（条均订单榜近3天订单表现第一优先）；
+    #  · 养号组：以近7日新剧为主，其中近3天订单榜/每日剧单排名高/飞书「上新剧集」高推广优先；
+    #            DramaWave 近一周（≤7天）新剧再提权（⭐DramaWave 近一周新剧优先）；
+    #  · 弃用组：以最近三天上新的新剧为主（近7日新剧次之），同样按上述优先信号前置；
+    #  · YC新剧组（兼容保留）：飞书 YC 表推广达人数上千优先。
     plan = []
     for c in cands.values():
         order = sorted(c["fits"].items(), key=lambda kv: -kv[1])
@@ -627,26 +739,57 @@ def recommend(ctx, want_per_group: int = MAX_PER_GROUP) -> dict:
     for g in need:                      # 每组独立挑选：同一剧目允许出现在多个组
         gb = base_group(g["name"])
         seen = set()                    # 只防「同组内」重复
-        if gb in NEW_FIRST_GROUPS:
-            # v2.1.1：整池按「刚上线新剧优先」为大前提，参考飞书「上新剧集」表上新剧；
-            # 新剧层内以「近15日/7日全剧场条均订单榜」近3天订单表现为第一优先条件。
-            # ①飞书上新表 or ≤21 天刚上线新剧 ②其余全部剧；
-            # 新剧层内：近3天订单数/条均金额降序 → 飞书上新剧前置 →
-            # DramaWave 近一周新剧提权 → 上线日期降序 → 题材适配/高推广/综合分。
-            # DramaWave 旧剧/非新剧不额外提权。
-            def rank_new(c):
-                new_tier = 0 if (c.get("feishu_new") or _is_recent(c)) else 1
-                return (new_tier,
+        fit_key = lambda c: -c["fits"].get(gb, 0) if c["fits"].get(gb, 0) > 0 else 99
+        if gb == HOT_GROUP:
+            # 热门组：自己 + 二组 + 三组近3日出单多的为主；其次条均订单榜近3天订单
+            def rank_hot(c):
+                h = int(c.get("hot3_orders") or 0)
+                return (0 if h > 0 else 1,
+                        -h,
+                        -float(c.get("hot3_amount") or 0),
                         0 if c["rank3_orders"] > 0 else 1,
                         -c["rank3_orders"],
                         -c["rank3_avg"],
-                        0 if c.get("feishu_new") else 1,
-                        0 if _is_dw_recent(c) else 1,
+                        fit_key(c),
+                        -(1 if c.get("promo_hot") else 0),
+                        -c["score"])
+            rank_key = rank_hot
+        elif gb == NURSERY_GROUP:
+            # 养号组（v2.2.1）：① DramaWave 近一周（≤7天）新剧提权（⭐）
+            # ② 近7日新剧为主，其中近3天订单榜/每日剧单排名高/飞书「上新剧集」高推广优先
+            # ③ 其余新剧/旧剧按原顺序；层内按上线日期降序 → 题材适配/高推广/综合分。
+            def rank_new(c):
+                return (0 if _is_dw_recent(c) else 1,
+                        0 if _is_recent7(c) else 1,
+                        _focus_key(c),
                         _pub_key(c),
-                        -c["fits"].get(gb, 0) if c["fits"].get(gb, 0) > 0 else 99,
+                        fit_key(c),
                         -(1 if c.get("promo_hot") else 0),
                         -c["score"])
             rank_key = rank_new
+        elif gb in NEW_FIRST_GROUPS:
+            # 新号组（沿用 v2.2.0 口径）：①DramaWave 近一周（≤7天）新剧 ②其它刚上线新剧（≤21天）③其余。
+            def rank_new_old(c):
+                tier = 0 if _is_dw_recent(c) else 1 if _is_recent(c) else 2
+                return (tier,
+                        _pub_key(c),
+                        fit_key(c),
+                        -(1 if c.get("promo_hot") else 0),
+                        -c["score"])
+            rank_key = rank_new_old
+        elif gb == DEPRECATED_GROUP:
+            # 弃用组（v2.2.1）：①近3日上新新剧为主 ②近7日新剧次之 ③其余；
+            # 同层按优先信号（近3天订单榜/每日剧单排名高/飞书「上新剧集」高推广）→ 上线日期降序
+            # → 题材适配/高推广/综合分。
+            def rank_dep(c):
+                return (0 if c.get("dep3_new") else 1,
+                        0 if _is_recent7(c) else 1,
+                        _focus_key(c),
+                        _pub_key(c),
+                        fit_key(c),
+                        -(1 if c.get("promo_hot") else 0),
+                        -c["score"])
+            rank_key = rank_dep
         elif gb == YC_GROUP:
             # YC新剧组：近3天订单榜优先；其次飞书 YC 表推广达人数上千优先（yc_hot）
             def rank_yc(c):
@@ -656,37 +799,35 @@ def recommend(ctx, want_per_group: int = MAX_PER_GROUP) -> dict:
                         0 if c.get("yc_hot") else 1,
                         -int(c.get("yc_promo") or 0),
                         _pub_key(c),
-                        -c["fits"].get(gb, 0) if c["fits"].get(gb, 0) > 0 else 99,
+                        fit_key(c),
                         -(1 if c.get("promo_hot") else 0),
                         -c["score"])
             rank_key = rank_yc
         else:
-            # v2.1.0：近3天订单表现优先；v1.9.0：同适配度下高推广人数剧（>=1000）优先，再按综合分
+            # 潜力组等：保留 v2.1.1 现有优先级（条均订单榜近3天第一优先 → 适配/高推广/综合分）
             rank_key = lambda c: (0 if c["rank3_orders"] > 0 else 1,
                                   -c["rank3_orders"],
                                   -c["rank3_avg"],
-                                  -c["fits"].get(gb, 0) if c["fits"].get(gb, 0) > 0 else 99,
+                                  fit_key(c),
                                   -(1 if c.get("promo_hot") else 0),
                                   -c["score"])
 
-        if gb in NEW_FIRST_GROUPS:
-            # 新剧优先组：整池（含广场新剧候选）统一按新剧优先键排序
-            pool = list(cands.values())
-        elif gb == YC_GROUP:
-            # YC新剧组：整池统一按飞书高推广优先键排序（保证 >=1000 的剧一定浮到前面）
+        if gb in NEW_FIRST_GROUPS or gb == DEPRECATED_GROUP or gb == YC_GROUP:
+            # 新剧优先组/弃用组/YC：整池（含广场新剧候选）统一排序
             pool = list(cands.values())
         else:
-            # 其余组：维持原口径，且不让「广场新剧」候选淹没原有题材/出单剧；
-            # 条均订单榜剧直接入池，保证同组内前置。
+            # 其余组：维持原口径，不让「广场新剧」候选淹没原有题材/出单剧；
+            # 各组命中第一优先信号的剧直接入池，保证同组内前置。
+            key_field = "hot3_orders" if gb == HOT_GROUP else "rank3_orders"
             primary = [c for c in cands.values()
                        if c["best_group"] == gb and not c.get("plaza_new")]
             secondary = [c for c in cands.values()
                          if c["best_group"] != gb and c["fits"].get(gb, 0) > 0
                          and not c.get("plaza_new")]
-            ranked = [c for c in cands.values() if c["rank3_orders"] > 0]
+            boosted = [c for c in cands.values() if int(c.get(key_field) or 0) > 0]
             primary.sort(key=rank_key)
             secondary.sort(key=rank_key)
-            pool = ranked + primary + secondary
+            pool = boosted + primary + secondary
         pool.sort(key=rank_key)
         picked = []
         for c in pool:
@@ -744,25 +885,46 @@ def recommend(ctx, want_per_group: int = MAX_PER_GROUP) -> dict:
             "rows": len(orank),
             "in_reco": sum(1 for r in rows if r.get("rank3_orders") > 0),
             "rule": ("近15日/7日全剧场条均订单榜（VPN 请求级代理）；近3天订单表现为"
-                     "养号/弃用组新剧层内及普通组同组内第一优先条件并加权"),
+                     "潜力组第一优先条件并加权，养号/弃用组作为近7日新剧的优先信号，热门组按三源近3日出单"),
         },
         "plaza_unavailable": ctx.get("plaza_unavailable") or [],
         "v2_rule": {
+            "group_priority": {
+                HOT_GROUP: "自己（个人后台）+ 二组 + 三组近3日出单多的剧为主，其次条均订单榜近3天订单",
+                POTENTIAL_GROUP: "保留 v2.1.1 现有优先级：条均订单榜近3天订单第一优先 → 题材适配/高推广/综合分",
+                NURSERY_GROUP: ("以近7日新剧为主，其中近3天订单榜/每日剧单排名高/飞书「上新剧集」高推广优先；"
+                                "DramaWave 近一周（≤7天）新剧再提权（⭐DramaWave 近一周新剧优先）"),
+                DEPRECATED_GROUP: ("以近3日上新新剧为主（近7日新剧次之），其中近3天订单榜/每日剧单排名高/"
+                                   "飞书「上新剧集」高推广优先"),
+                "rows": {g: sum(1 for r in rows if base_group(r["group"]) == g)
+                         for g in (HOT_GROUP, POTENTIAL_GROUP, NURSERY_GROUP, DEPRECATED_GROUP)},
+            },
             "new_first": {
                 "groups": list(NEW_FIRST_GROUPS), "days": NEW_DRAMA_DAYS,
+                "recent7_days": RECENT7_DAYS,
                 "dramawave_recent_days": DRAMAWAVE_RECENT_DAYS,
                 "feishu_table": "Px5Ab0oIyaeVMYsgwaGceJPrn9f/tblPbjDnpw1e1C8V",
                 "feishu_new_pool": len(fnew),
                 "rows": sum(1 for r in rows if base_group(r["group"]) in NEW_FIRST_GROUPS),
                 "new_rows": sum(1 for r in rows if base_group(r["group"]) in NEW_FIRST_GROUPS and r.get("is_new")),
-                "feishu_new_rows": sum(1 for r in rows if base_group(r["group"]) in NEW_FIRST_GROUPS and r.get("feishu_new")),
+                "feishu_new_rows": sum(1 for r in rows if base_group(r["group"]) == DEPRECATED_GROUP and r.get("feishu_new")),
                 "dramawave_recent_rows": sum(1 for r in rows
                                               if base_group(r["group"]) in NEW_FIRST_GROUPS
                                               and r.get("dw_recent")),
-                "rule": ("v2.1.1 养号/弃用组/新号组整池按刚上线新剧优先，参考飞书「上新剧集」表："
-                         "①飞书上新表或≤21天刚上线新剧 ②其余剧；新剧层内以条均订单榜近3天订单表现"
-                         "（订单数/条均金额）为第一优先，同档飞书上新剧前置，再按 DramaWave 近一周新剧"
-                         "提权与上线日期降序；DramaWave 非新剧/旧剧不提权"),
+                "dep3_new_rows": sum(1 for r in rows
+                                     if base_group(r["group"]) == DEPRECATED_GROUP and r.get("dep3_new")),
+                "dep_new7_rows": sum(1 for r in rows
+                                     if base_group(r["group"]) == DEPRECATED_GROUP and r.get("is_new7")),
+                "dep_focus_rows": sum(1 for r in rows
+                                      if base_group(r["group"]) == DEPRECATED_GROUP and r.get("focus_hit")),
+                "nursery_new7_rows": sum(1 for r in rows
+                                         if base_group(r["group"]) == NURSERY_GROUP and r.get("is_new7")),
+                "nursery_focus_rows": sum(1 for r in rows
+                                          if base_group(r["group"]) == NURSERY_GROUP and r.get("focus_hit")),
+                "hot3_rows": sum(1 for r in rows
+                                 if base_group(r["group"]) == HOT_GROUP and r.get("hot3_orders")),
+                "rule": ("v2.2.1 养号/弃用组：近7日新剧为主，近3天订单榜/每日剧单排名高/飞书「上新剧集」"
+                         "高推广为优先信号；养号组 DramaWave 近一周（≤7天）新剧再提权（⭐）；弃用组以近3日新剧为主"),
             },
             "yc_group": {
                 "group": YC_GROUP,
@@ -835,12 +997,18 @@ def _score(c) -> float:
     y = c.get("y_order") or {}
     if y.get("count"):
         s += min(6, y["count"] * 2)
-    # v2.1.0：近3天条均订单榜命中剧额外加权（订单数 + 条均金额）
+    # 近3天条均订单榜命中剧额外加权（订单数 + 条均金额）
     o3 = int(c.get("rank3_orders") or 0)
     if o3 > 0:
         s += min(10, 3 + o3 * 0.8 + float(c.get("rank3_avg") or 0) * 2)
-    # v2.1.1：飞书「上新剧集」表上新剧加权（养号/弃用组整池新剧优先参考）
+    # v2.2.0：热门组「自己 + 二组 + 三组」近3日出单多的剧加权
+    h3 = int(c.get("hot3_orders") or 0)
+    if h3 > 0:
+        s += min(12, 4 + h3 * 1.5)
+    # 飞书「上新剧集」表新剧加权
     if c.get("feishu_new"):
+        s += 2
+    if c.get("dep3_new"):
         s += 2
     if any(x["eps"] > 0 for x in c.get("stock") or []):
         s -= 3
@@ -886,19 +1054,25 @@ def _fits(c) -> dict:
 
 
 def _signal(r, ctx) -> int:
-    """优先级信号（口径 v2，2026-11-21 定版）：
-    0=每日剧单排名高（含关注备注）＞ 1=看板前一日出单多 ＞ 2=个人出单多 ＞ 3=其他"""
+    """优先级信号（v2.2.0 按组口径）：
+    0=各组第一优先（热门三源近3日出单 / 潜力近3天订单榜 / 养号新剧层 / 弃用近3天上新）
+      ＞ 1=看板前一日出单多 ＞ 2=个人出单多 ＞ 3=其他"""
     c = r["_c"]
+    gb = base_group(r.get("group") or "")
     has_stock = any(x["eps"] > 0 for x in c.get("stock") or [])
     o = (c.get("orders") or {}).get("count") or 0
     y = (c.get("y_order") or {}).get("count") or 0
     srcs = c.get("src") or []
     daily_rank = c["rank"] if (c["rank"] and "每日剧单" in srcs) else 0
-    # v2.1.0：近3天订单榜命中剧与剧单头部同属最高信号档，同组内前置
-    if int(c.get("rank3_orders") or 0) > 0:
+    if gb == HOT_GROUP and int(c.get("hot3_orders") or 0) > 0:
         return 0
-    # v2.1.1：养号/弃用组整池新剧优先——飞书「上新剧集」表新剧与刚上线新剧同属最高档
-    if base_group(r.get("group") or "") in NEW_FIRST_GROUPS and (c.get("feishu_new") or _is_recent(c)):
+    if gb == NURSERY_GROUP and _is_recent7(c):
+        return 0
+    if gb in NEW_FIRST_GROUPS and gb != NURSERY_GROUP and _is_recent(c):
+        return 0
+    if gb == DEPRECATED_GROUP and c.get("dep3_new"):
+        return 0
+    if int(c.get("rank3_orders") or 0) > 0:
         return 0
     if (daily_rank and daily_rank <= 5) or (daily_rank and c.get("notes")):
         return 0
@@ -906,10 +1080,26 @@ def _signal(r, ctx) -> int:
         return 1
     if o >= 10 or (not has_stock and o > 0):
         return 2
-    # v1.9.0：高推广人数剧（>=1000）即使无出单也进「个人出单多」信号档，排序前置
+    # 高推广人数剧（>=1000）即使无出单也进「个人出单多」信号档，排序前置
     if G.promo_hot(c.get("promoter")):
         return 2
     return 3
+
+
+def _sig_text(r) -> str:
+    """最高信号档按组显示，避免把热门组的三源出单误标成新剧优先。"""
+    if r.get("_sig") != 0:
+        return {1: "看板前日出单多", 2: "个人出单多"}.get(r.get("_sig"), "")
+    gb = base_group(r.get("group") or "")
+    if gb == HOT_GROUP:
+        return "🔥近3日三源出单多"
+    if gb == DEPRECATED_GROUP and r.get("dep3_new"):
+        return "🆕近3天上新新剧优先"
+    if gb == NURSERY_GROUP and r.get("is_new7"):
+        return "🆕近7日新剧优先"
+    if gb in NEW_FIRST_GROUPS and gb != NURSERY_GROUP and r.get("is_new"):
+        return "新剧优先"
+    return "📈近3天订单榜/剧单排名高（关注备注）"
 
 
 SIG_TEXT = {0: "新剧优先/近3天订单榜/剧单排名高（关注备注）", 1: "看板前日出单多", 2: "个人出单多"}
@@ -927,6 +1117,7 @@ def _priority(r, ctx) -> str:
 
 
 def _row(g, c, ctx) -> dict:
+    f0 = c.get("_focus") or _focus_flags(c)
     return {
         "group": g["name"], "group_pages": g["pages"], "group_eps": g["eps"],
         "name": c["name"], "pub": c["pub"] or "—",
@@ -942,13 +1133,25 @@ def _row(g, c, ctx) -> dict:
         "feishu_new_week": c.get("feishu_new_week") or "",
         "dramawave": _is_dramawave(c),
         "is_new": _is_recent(c),
+        "is_new7": _is_recent7(c),
         "dw_recent": _is_dw_recent(c),
+        "focus_hit": bool(c.get("focus_hit")),
+        "focus_rank3": bool(f0.get("focus_rank3")),
+        "focus_daily": bool(f0.get("focus_daily")),
+        "focus_daily_rank": int(f0.get("focus_daily_rank") or 0),
+        "focus_feishu": bool(f0.get("focus_feishu")),
         "ep": c.get("ep") or "—", "src": c["src"],
         "_c": c, "_score": c["score"],
         "orders": (c.get("orders") or {}).get("count") or 0,
         "order_amount": round(float((c.get("orders") or {}).get("amount") or 0), 2),
         "order_groups": (c.get("orders") or {}).get("groups") or [],
         "y_order": (c.get("y_order") or {}).get("count") or 0,
+        "hot3_orders": int(c.get("hot3_orders") or 0),
+        "hot3_amount": float(c.get("hot3_amount") or 0),
+        "hot3_self": int(c.get("hot3_self") or 0),
+        "hot3_dash2": int(c.get("hot3_dash2") or 0),
+        "hot3_dash3": int(c.get("hot3_dash3") or 0),
+        "dep3_new": bool(c.get("dep3_new")),
         "rank3_orders": int(c.get("rank3_orders") or 0),
         "rank3_amount": float(c.get("rank3_amount") or 0),
         "rank3_avg": float(c.get("rank3_avg") or 0),
@@ -961,23 +1164,31 @@ def _row(g, c, ctx) -> dict:
 def _reason(r, ctx) -> str:
     c = r["_c"]
     parts = []
-    if SIG_TEXT.get(r.get("_sig")):
-        parts.append(SIG_TEXT[r["_sig"]])
+    gb = base_group(r["group"])
+    sig_text = _sig_text(r)
+    if sig_text:
+        parts.append(sig_text)
+    if gb == HOT_GROUP and r.get("hot3_orders"):
+        parts.append("三源近3日 %d 单 ¥%.2f（自己 %d / 二组 %d / 三组 %d）" % (
+            r["hot3_orders"], r["hot3_amount"],
+            r["hot3_self"], r["hot3_dash2"], r["hot3_dash3"]))
     if r.get("rank3_orders"):
         parts.append("📈近3天订单榜 #%d（%d 单 ¥%.2f，条均 ¥%.4f）" % (
             r.get("rank3_rank") or 0, r["rank3_orders"],
             r["rank3_amount"], r["rank3_avg"]))
-    # v2.0.1 / v2.1.1：新剧优先组 / YC新剧组的推荐理由标注
-    gb = base_group(r["group"])
-    if gb in NEW_FIRST_GROUPS and (r.get("feishu_new") or r.get("is_new")):
-        if r.get("feishu_new"):
-            parts.append("📌飞书上新剧优先")
-        elif r.get("dw_recent"):
-            parts.append("⭐DramaWave 近一周新剧优先")
-        else:
-            parts.append("新剧优先")
-        if r.get("dw_recent"):
-            parts.append("⭐DramaWave 近一周新剧优先")
+    # v2.2.0：各组专属理由标注
+    if gb == DEPRECATED_GROUP and r.get("dep3_new") and r.get("feishu_new"):
+        parts.append("📌飞书上新剧")
+    # v2.2.1：养号/弃用组近7日新剧的优先信号标注（近3天订单榜已由上方 📈 行标注）
+    if gb in (NURSERY_GROUP, DEPRECATED_GROUP):
+        if r.get("focus_daily"):
+            parts.append("📋每日剧单 #%d 排名高" % r["focus_daily_rank"])
+        if r.get("focus_feishu"):
+            parts.append("📌飞书「上新剧集」高推广 %d" % int(r.get("yc_promo") or 0))
+        if r.get("focus_hit") and r.get("is_new7") and not r.get("dw_recent"):
+            parts.append("🆕近7日新剧·优先信号命中")
+    if gb in NEW_FIRST_GROUPS and r.get("dw_recent"):
+        parts.append("⭐DramaWave 近一周新剧优先")
     if gb == YC_GROUP and r.get("yc_hot"):
         parts.append("🎯飞书高推广 %d（上千优先）" % r["yc_promo"])
     if c.get("natural_group") == base_group(r["group"]):
