@@ -30,7 +30,7 @@ from core.mcp import DEFAULT_HEADERS, DEFAULT_URL, Mcp, McpError, is_placeholder
 from core.sources import Feishu
 
 APP_NAME = "北斗短剧素材推荐助手"
-VERSION = "2.1.0"
+VERSION = "2.1.1"
 DEFAULT_PORT = 18765
 
 APP_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "BeidouReco")
@@ -666,9 +666,12 @@ def selftest() -> int:
         tm = S.ctx.get("team_dashboard") or {}
         t_today = (tm.get("today_data") or {}).get("totals") or {}
         t_yest = (tm.get("yesterday") or {}).get("totals") or {}
+        from core import reco as _RC
         by_g = {}
         for r in rep["rows"]:
-            by_g.setdefault(r["group"], []).append(bool(r.get("rank3_orders")))
+            gb = _RC.base_group(r["group"])
+            if gb not in _RC.NEW_FIRST_GROUPS:
+                by_g.setdefault(r["group"], []).append(bool(r.get("rank3_orders")))
         prefix_ok = all(
             not any(flags) or (flags == sorted(flags, reverse=True))
             for flags in by_g.values())
@@ -706,8 +709,41 @@ def selftest() -> int:
                   and report["v21_check"]["gateway_504_recognized"]
                   and report["v21_check"]["app_400_recognized"]
                   and report["v21_check"]["order_degraded_no_red_error"])
+        # v2.1.1：养号/弃用组整池刚上线新剧优先（飞书「上新剧集」表），
+        # 新剧层内近3天订单表现为第一优先条件
+        nf = (rep["summary"].get("v2_rule") or {}).get("new_first") or {}
+        nf_by_g = {}
+        for r in rep["rows"]:
+            if _RC.base_group(r["group"]) in _RC.NEW_FIRST_GROUPS:
+                nf_by_g.setdefault(r["group"], []).append(r)
+        new_prefix_ok, rank3_in_new_ok = True, True
+        for g, rs in nf_by_g.items():
+            flags = [bool(x.get("feishu_new") or x.get("is_new")) for x in rs]
+            if flags != sorted(flags, reverse=True):
+                new_prefix_ok = False
+            new_part = [x for x in rs if x.get("feishu_new") or x.get("is_new")]
+            r3 = [bool(x.get("rank3_orders")) for x in new_part]
+            if r3 != sorted(r3, reverse=True):
+                rank3_in_new_ok = False
+        fnew_rows = [r for r in rep["rows"] if r.get("feishu_new")]
+        report["v211_check"] = {
+            "feishu_new_pool": int(nf.get("feishu_new_pool") or 0),
+            "feishu_new_rows": len(fnew_rows),
+            "feishu_new_reason_ok": all(
+                ("飞书上新剧优先" in str(r.get("reason") or "")
+                 or "近3天订单榜" in str(r.get("reason") or ""))
+                for r in fnew_rows),
+            "new_first_prefix_ok": new_prefix_ok,
+            "rank3_in_new_prefix_ok": rank3_in_new_ok,
+            "feishu_table": nf.get("feishu_table") or "",
+        }
+        ok_v211 = (report["v211_check"]["feishu_new_pool"] > 0
+                   and report["v211_check"]["feishu_new_rows"] > 0
+                   and report["v211_check"]["feishu_new_reason_ok"]
+                   and report["v211_check"]["new_first_prefix_ok"]
+                   and report["v211_check"]["rank3_in_new_prefix_ok"])
         report["ok"] = (report["recommend_rows"] > 0 and report["assign_rows"] == 2
-                        and ok_promo and ok_v2 and ok_mcp and ok_v21)
+                        and ok_promo and ok_v2 and ok_mcp and ok_v21 and ok_v211)
     except Exception as e:
         report["error"] = "%s: %s" % (type(e).__name__, e)
         report["trace"] = traceback.format_exc()[-1500:]
