@@ -12,6 +12,8 @@ import json
 import re
 
 from . import genre as G
+from . import orderrank as OR
+from .mcp import AppUnavailableError
 
 STOCK_LOW = 150          # 单组剩余集数低于此视为紧张
 # v1.9.0：与 core.genre 共享「上千」阈值（>=1000，飞书 YC 表实测 Top 3% 头部信号）
@@ -143,23 +145,28 @@ def build_context(mcp, feishu=None, log=print, prev_ctx: dict | None = None) -> 
         orders = _aggregate(mcp.orders())
     except Exception as e:
         order_degraded = True
+        # v2.1.0：504（volc-dcdn/tengine）属网关瞬态，不再把原始
+        # 「call failed, status: 504」当红色业务错误展示；已重试+降页后如实降级。
+        reason = str(e)[:120]
         old = (prev_ctx or {}).get("orders") or {}
         if old:
             orders = {k: {**v, "groups": sorted(v.get("groups") or [])}
                       for k, v in old.items()}
             ctx["sources"]["出单"] = "%d 部（网关超时，沿用上次缓存）" % len(orders)
-            log("出单接口异常，已沿用上次缓存 %d 部：%s" % (len(orders), str(e)[:100]))
+            log("出单接口网关超时，已沿用上次缓存 %d 部：%s" % (len(orders), reason))
         else:
-            ctx["errors"].append("出单数据：%s" % e)
-            ctx["sources"]["出单"] = "获取失败（网关超时）"
-            log("出单接口异常且无缓存：%s" % str(e)[:100])
+            ctx["sources"]["出单"] = "暂不可用（网关超时，已重试并降页，未参与加权）"
+            log("出单接口网关超时且无缓存：%s" % reason)
+        ctx["order_degraded_reason"] = reason
     if not order_degraded:
         ctx["sources"]["出单"] = "%d 部剧有订单" % len(orders)
     ctx["orders"] = orders
     ctx["order_degraded"] = order_degraded
 
     # 4) 剧场广场（全量 20 家；头部深翻页，长尾浅拉浅，order_field 只对部分剧场生效）
-    plaza = {}
+    #    v2.1.0：400「当前用户不可使用所选应用」（如 ReelShort）是账号权限差异，
+    #    单独记入 plaza_unavailable 跳过，不写红色 errors。
+    plaza, unavailable = {}, []
     for en, app in G.THEATERS:
         try:
             if app == "yourchannel_drama":
@@ -169,13 +176,21 @@ def build_context(mcp, feishu=None, log=print, prev_ctx: dict | None = None) -> 
             else:
                 mp, of = 2, None            # 长尾剧场拉 200 部，控制刷新耗时
             plaza[app] = mcp.plaza(app, max_pages=mp, order_field=of)
+        except AppUnavailableError as e:
+            plaza[app] = []
+            unavailable.append({"app": app, "name": en, "reason": str(e)[:120]})
+            log("广场 %s 当前账号不可用，已跳过：%s" % (en, str(e)[:80]))
         except Exception as e:
             plaza[app] = []
             ctx["errors"].append("广场 %s：%s" % (en, e))
             log("广场 %s 失败：%s" % (en, e))
     ctx["plaza"] = plaza
-    ctx["sources"]["剧目广场"] = "、".join("%s %d" % (G.APP2NAME.get(a, a), len(v))
-                                     for a, v in plaza.items())
+    ctx["plaza_unavailable"] = unavailable
+    src_plaza = "、".join("%s %d" % (G.APP2NAME.get(a, a), len(v))
+                         for a, v in plaza.items())
+    if unavailable:
+        src_plaza += "；" + "、".join("%s 不可用（跳过）" % x["name"] for x in unavailable)
+    ctx["sources"]["剧目广场"] = src_plaza
     log("广场：%s" % ctx["sources"]["剧目广场"])
 
     # 5) 看板 / 监控面板（二组 + 三组）
@@ -225,6 +240,25 @@ def build_context(mcp, feishu=None, log=print, prev_ctx: dict | None = None) -> 
     except Exception as e:
         ctx["hotlist"] = {"names": [], "errors": [str(e)[:80]]}
         log("热榜抓取失败（不影响推荐）：%s" % str(e)[:100])
+
+    # 5.6) 全剧场条均订单榜（v2.1.0）：仅此源走 VPN 代理，其它榜单直连；
+    #      失败沿用缓存并标 degraded，不阻塞推荐主流程。
+    try:
+        orank = OR.fetch_order_rank(log=log)
+        ctx["order_rank"] = orank
+        n_rank = len(orank.get("by_name") or {})
+        ctx["sources"]["条均订单榜"] = (
+            "VPN · %s · %d 部（%s）" % (
+                orank.get("generated") or "缓存",
+                n_rank,
+                "沿用缓存" if orank.get("degraded") else "实时")
+            if n_rank else "VPN 不可用，暂未参与加权")
+        if orank.get("degraded") and n_rank:
+            ctx["order_rank_degraded"] = True
+    except Exception as e:
+        ctx["order_rank"] = {"by_name": {}, "rows": [], "tables": {}, "degraded": True}
+        ctx["sources"]["条均订单榜"] = "暂不可用（VPN 异常，未参与加权）"
+        log("条均订单榜抓取失败（不影响推荐）：%s" % str(e)[:100])
 
     # 6) 飞书四表（可选）
     ctx["feishu"] = {}
@@ -341,6 +375,8 @@ def recommend(ctx, want_per_group: int = MAX_PER_GROUP) -> dict:
     fs = ctx.get("feishu") or {}
     dash = ctx.get("dashboard") or {}
     team = ctx.get("team_dashboard") or {}
+    # v2.1.0：近15日/7日全剧场条均订单榜（VPN 抓取），近3天订单表现为优先条件
+    orank = (ctx.get("order_rank") or {}).get("by_name") or {}
     # v1.9.0：飞书 YC 新剧表推广达人数索引（高推广剧倾向，与「找新剧」同口径）
     fpromo = G.feishu_promo_index(fs.get("yc_new") or [])
 
@@ -467,6 +503,11 @@ def recommend(ctx, want_per_group: int = MAX_PER_GROUP) -> dict:
             plaza_new_added += 1
     stat_init_plaza_new = plaza_new_added
 
+    # 4.9 条均订单榜剧（v2.1.0）：把榜单剧纳入候选池，避免仅靠广场/飞书漏选
+    for k0, o in orank.items():
+        add(o.get("name"), "条均订单榜", int(o.get("rank") or 0), "",
+            o.get("theater") or "", None, None, o.get("pub") or "")
+
     # 4.8 库内剧（用于「已出单缺素材」判断，不需要全部进候选）
 
     # ---- 补全元数据 ----
@@ -510,6 +551,15 @@ def recommend(ctx, want_per_group: int = MAX_PER_GROUP) -> dict:
         c["orders"] = orders.get(k)
         c["y_order"] = y_orders.get(k)
         c["t_order"] = t_orders.get(k)
+        # v2.1.0：条均订单榜近3天表现（同组内前置并加权）
+        o3 = orank.get(k) or {}
+        c["orank"] = o3 or None
+        c["rank3_orders"] = int(o3.get("orders3") or 0)
+        c["rank3_amount"] = float(o3.get("amount3") or 0)
+        c["rank3_avg"] = float(o3.get("avg3") or 0)
+        c["rank3_posts"] = int(o3.get("posts3") or 0)
+        c["rank3_rank"] = int(o3.get("rank") or 0)
+        c["rank3_table"] = o3.get("table") or ""
         c["stock"] = lidx.get(k) or []
         if (not c.get("ep") or int(c["ep"] or 0) < 5):
             totals = [int(x.get("total") or 0) for x in c["stock"]]
@@ -544,18 +594,24 @@ def recommend(ctx, want_per_group: int = MAX_PER_GROUP) -> dict:
             # 全部剧集不再无条件排在其它老剧之前，回到 tier 2 按适配/推广/综合分排。
             # 层内按上线日期降序；整池统一排序，广场新剧候选在此组充分参与。
             def rank_new(c):
+                # v2.1.0：近3天订单表现是组内第一优先条件
                 tier = 0 if _is_dw_recent(c) else 1 if _is_recent(c) else 2
-                return (tier,
+                return (0 if c["rank3_orders"] > 0 else 1,
+                        -c["rank3_orders"],
+                        -c["rank3_avg"],
+                        tier,
                         _pub_key(c),
                         -c["fits"].get(gb, 0) if c["fits"].get(gb, 0) > 0 else 99,
                         -(1 if c.get("promo_hot") else 0),
                         -c["score"])
             rank_key = rank_new
         elif gb == YC_GROUP:
-            # YC新剧组：飞书 YC 表推广达人数上千优先（yc_hot），按推广人数降序；
-            # 其次刚上线新剧，再按题材适配/高推广/综合分。
+            # YC新剧组：近3天订单榜优先；其次飞书 YC 表推广达人数上千优先（yc_hot）
             def rank_yc(c):
-                return (0 if c.get("yc_hot") else 1,
+                return (0 if c["rank3_orders"] > 0 else 1,
+                        -c["rank3_orders"],
+                        -c["rank3_avg"],
+                        0 if c.get("yc_hot") else 1,
                         -int(c.get("yc_promo") or 0),
                         _pub_key(c),
                         -c["fits"].get(gb, 0) if c["fits"].get(gb, 0) > 0 else 99,
@@ -563,10 +619,13 @@ def recommend(ctx, want_per_group: int = MAX_PER_GROUP) -> dict:
                         -c["score"])
             rank_key = rank_yc
         else:
-            # v1.9.0：同适配度下高推广人数剧（>=1000）优先，再按综合分
-            rank_key = lambda c: (-c["fits"].get(gb, 0) if c["fits"].get(gb, 0) > 0 else 99,
-                                   -(1 if c.get("promo_hot") else 0),
-                                   -c["score"])
+            # v2.1.0：近3天订单表现优先；v1.9.0：同适配度下高推广人数剧（>=1000）优先，再按综合分
+            rank_key = lambda c: (0 if c["rank3_orders"] > 0 else 1,
+                                  -c["rank3_orders"],
+                                  -c["rank3_avg"],
+                                  -c["fits"].get(gb, 0) if c["fits"].get(gb, 0) > 0 else 99,
+                                  -(1 if c.get("promo_hot") else 0),
+                                  -c["score"])
 
         if gb in NEW_FIRST_GROUPS:
             # 新剧优先组：整池（含广场新剧候选）统一按新剧优先键排序
@@ -575,15 +634,17 @@ def recommend(ctx, want_per_group: int = MAX_PER_GROUP) -> dict:
             # YC新剧组：整池统一按飞书高推广优先键排序（保证 >=1000 的剧一定浮到前面）
             pool = list(cands.values())
         else:
-            # 其余组：维持原口径，且不让「广场新剧」候选淹没原有题材/出单剧
+            # 其余组：维持原口径，且不让「广场新剧」候选淹没原有题材/出单剧；
+            # 条均订单榜剧直接入池，保证同组内前置。
             primary = [c for c in cands.values()
                        if c["best_group"] == gb and not c.get("plaza_new")]
             secondary = [c for c in cands.values()
                          if c["best_group"] != gb and c["fits"].get(gb, 0) > 0
                          and not c.get("plaza_new")]
+            ranked = [c for c in cands.values() if c["rank3_orders"] > 0]
             primary.sort(key=rank_key)
             secondary.sort(key=rank_key)
-            pool = primary + secondary
+            pool = ranked + primary + secondary
         pool.sort(key=rank_key)
         picked = []
         for c in pool:
@@ -631,6 +692,16 @@ def recommend(ctx, want_per_group: int = MAX_PER_GROUP) -> dict:
                       for _, lab in G.PROMO_TIERS if any(r.get("promo_tier") == lab for r in rows)},
             "rule": "飞书 YC 新剧表推广达人数优先、广场 promoter_number 回落；>=1000 高推广剧排序前置并加权",
         },
+        "order_rank": {
+            "url": OR.ORDER_RANK_URL,
+            "proxy": (ctx.get("order_rank") or {}).get("proxy") or OR.vpn_proxy(),
+            "generated": (ctx.get("order_rank") or {}).get("generated") or "",
+            "degraded": bool((ctx.get("order_rank") or {}).get("degraded")),
+            "rows": len(orank),
+            "in_reco": sum(1 for r in rows if r.get("rank3_orders") > 0),
+            "rule": "近15日/7日全剧场条均订单榜（VPN 请求级代理）；近3天订单表现为同组第一优先条件并加权",
+        },
+        "plaza_unavailable": ctx.get("plaza_unavailable") or [],
         "v2_rule": {
             "new_first": {
                 "groups": list(NEW_FIRST_GROUPS), "days": NEW_DRAMA_DAYS,
@@ -675,12 +746,19 @@ def _week_ago(days: int = 6) -> str:
 
 
 def _totals(day) -> dict:
+    """看板单日汇总；totals 缺失/为空时按当日剧目明细聚合，杜绝 null 单 / ¥0。"""
     if not day:
         return {}
-    t = day.get("totals") or {}
-    return {"date": day.get("date"), "order_count": t.get("order_count"),
-            "amount": round(float(t.get("sum_order_amount") or 0), 2),
-            "dramas": len(day.get("dramas") or [])}
+    t = dict(day.get("totals") or {})
+    dramas = day.get("dramas") or []
+    cnt = t.get("order_count")
+    if cnt is None:
+        cnt = sum(int(x.get("order_count") or 0) for x in dramas)
+    amt = t.get("sum_order_amount")
+    if amt is None or float(amt or 0) == 0:
+        amt = sum(float(x.get("sum_order_amount") or 0) for x in dramas)
+    return {"date": day.get("date"), "order_count": int(cnt or 0),
+            "amount": round(float(amt or 0), 2), "dramas": len(dramas)}
 
 
 def _score(c) -> float:
@@ -707,6 +785,10 @@ def _score(c) -> float:
     y = c.get("y_order") or {}
     if y.get("count"):
         s += min(6, y["count"] * 2)
+    # v2.1.0：近3天条均订单榜命中剧额外加权（订单数 + 条均金额）
+    o3 = int(c.get("rank3_orders") or 0)
+    if o3 > 0:
+        s += min(10, 3 + o3 * 0.8 + float(c.get("rank3_avg") or 0) * 2)
     if any(x["eps"] > 0 for x in c.get("stock") or []):
         s -= 3
     if c.get("moved"):
@@ -759,6 +841,9 @@ def _signal(r, ctx) -> int:
     y = (c.get("y_order") or {}).get("count") or 0
     srcs = c.get("src") or []
     daily_rank = c["rank"] if (c["rank"] and "每日剧单" in srcs) else 0
+    # v2.1.0：近3天订单榜命中剧与剧单头部同属最高信号档，同组内前置
+    if int(c.get("rank3_orders") or 0) > 0:
+        return 0
     if (daily_rank and daily_rank <= 5) or (daily_rank and c.get("notes")):
         return 0
     if y >= 2:
@@ -771,7 +856,7 @@ def _signal(r, ctx) -> int:
     return 3
 
 
-SIG_TEXT = {0: "剧单排名高（关注备注）", 1: "看板前日出单多", 2: "个人出单多"}
+SIG_TEXT = {0: "近3天订单榜/剧单排名高（关注备注）", 1: "看板前日出单多", 2: "个人出单多"}
 
 
 def _priority(r, ctx) -> str:
@@ -806,6 +891,12 @@ def _row(g, c, ctx) -> dict:
         "order_amount": round(float((c.get("orders") or {}).get("amount") or 0), 2),
         "order_groups": (c.get("orders") or {}).get("groups") or [],
         "y_order": (c.get("y_order") or {}).get("count") or 0,
+        "rank3_orders": int(c.get("rank3_orders") or 0),
+        "rank3_amount": float(c.get("rank3_amount") or 0),
+        "rank3_avg": float(c.get("rank3_avg") or 0),
+        "rank3_posts": int(c.get("rank3_posts") or 0),
+        "rank3_rank": int(c.get("rank3_rank") or 0),
+        "rank3_table": c.get("rank3_table") or "",
     }
 
 
@@ -814,6 +905,10 @@ def _reason(r, ctx) -> str:
     parts = []
     if SIG_TEXT.get(r.get("_sig")):
         parts.append(SIG_TEXT[r["_sig"]])
+    if r.get("rank3_orders"):
+        parts.append("📈近3天订单榜 #%d（%d 单 ¥%.2f，条均 ¥%.4f）" % (
+            r.get("rank3_rank") or 0, r["rank3_orders"],
+            r["rank3_amount"], r["rank3_avg"]))
     # v2.0.1：新剧优先组 / YC新剧组的推荐理由标注
     gb = base_group(r["group"])
     if gb in NEW_FIRST_GROUPS and r.get("is_new"):
