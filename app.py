@@ -30,7 +30,7 @@ from core.mcp import DEFAULT_HEADERS, DEFAULT_URL, Mcp, McpError, is_placeholder
 from core.sources import Feishu
 
 APP_NAME = "北斗短剧素材推荐助手"
-VERSION = "2.0.2"
+VERSION = "2.1.0"
 DEFAULT_PORT = 18765
 
 APP_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "BeidouReco")
@@ -230,7 +230,10 @@ class Handler(BaseHTTPRequestHandler):
                         "mcp_headers": dict(DEFAULT_HEADERS),
                         "config_version": S.cfg.get("saved_by_version") or "",
                         "config_legacy": bool(S.cfg.get("api_key") and not S.cfg.get("saved_by_version")),
-                        "config_path": CONFIG_PATH})
+                        "config_path": CONFIG_PATH,
+                        "order_rank_url": __import__("core.orderrank", fromlist=["ORDER_RANK_URL"]).ORDER_RANK_URL,
+                        "vpn_proxy": __import__("core.orderrank", fromlist=["vpn_proxy"]).vpn_proxy(),
+                        "network_split": {"order_rank": "vpn", "others": "direct"}})
         else:
             self._send(404, b"not found", "text/plain; charset=utf-8")
 
@@ -656,8 +659,55 @@ def selftest() -> int:
         }
         ok_mcp = all(v for k, v in report["mcp_check"].items()
                      if k not in ("url", "headers"))
+        # v2.1.0：条均订单榜 VPN 分流、近3天订单同组前置、三组看板 totals、
+        # 504/400 网关错误识别与降级
+        from core import orderrank as _OR, sources as _S
+        ork = S.ctx.get("order_rank") or {}
+        tm = S.ctx.get("team_dashboard") or {}
+        t_today = (tm.get("today_data") or {}).get("totals") or {}
+        t_yest = (tm.get("yesterday") or {}).get("totals") or {}
+        by_g = {}
+        for r in rep["rows"]:
+            by_g.setdefault(r["group"], []).append(bool(r.get("rank3_orders")))
+        prefix_ok = all(
+            not any(flags) or (flags == sorted(flags, reverse=True))
+            for flags in by_g.values())
+        report["v21_check"] = {
+            "order_rank_url": _OR.ORDER_RANK_URL,
+            "vpn_proxy": _OR.vpn_proxy(),
+            "order_rank_rows": len(ork.get("by_name") or {}),
+            "order_rank_tables": len(ork.get("tables") or {}),
+            "order_rank_degraded": bool(ork.get("degraded")),
+            "network_split": (S.ctx.get("sources") or {}).get("条均订单榜", ""),
+            "team_today_count": t_today.get("order_count"),
+            "team_today_amount": t_today.get("sum_order_amount"),
+            "team_yesterday_count": t_yest.get("order_count"),
+            "team_yesterday_amount": t_yest.get("sum_order_amount"),
+            "team_totals_ok": (isinstance(t_today.get("order_count"), int)
+                               and isinstance(t_yest.get("order_count"), int)
+                               and float(t_today.get("sum_order_amount") or 0) > 0
+                               and float(t_yest.get("sum_order_amount") or 0) > 0),
+            "rank3_group_prefix_ok": prefix_ok,
+            "rank3_rows": sum(1 for r in rep["rows"] if r.get("rank3_orders")),
+            "gateway_504_recognized": (
+                _M.Mcp._transient("call failed, status: 504: 504 Gateway Time-out (volc-dcdn/tengine)")
+                and (_M._error_obj("call failed, status: 504: 504 Gateway Time-out") or {}).get("code") == 504),
+            "app_400_recognized": _M.Mcp._app_unavailable(
+                400, "当前用户不可使用所选应用",
+                '{"code":400,"message":"当前用户不可使用所选应用"}'),
+            "order_degraded_no_red_error": not any(
+                "call failed, status: 504" in str(e) for e in (S.ctx.get("errors") or [])),
+        }
+        ok_v21 = (report["v21_check"]["order_rank_rows"] > 0
+                  and report["v21_check"]["network_split"].startswith("VPN")
+                  and report["v21_check"]["team_totals_ok"]
+                  and report["v21_check"]["rank3_group_prefix_ok"]
+                  and report["v21_check"]["rank3_rows"] > 0
+                  and report["v21_check"]["gateway_504_recognized"]
+                  and report["v21_check"]["app_400_recognized"]
+                  and report["v21_check"]["order_degraded_no_red_error"])
         report["ok"] = (report["recommend_rows"] > 0 and report["assign_rows"] == 2
-                        and ok_promo and ok_v2 and ok_mcp)
+                        and ok_promo and ok_v2 and ok_mcp and ok_v21)
     except Exception as e:
         report["error"] = "%s: %s" % (type(e).__name__, e)
         report["trace"] = traceback.format_exc()[-1500:]
