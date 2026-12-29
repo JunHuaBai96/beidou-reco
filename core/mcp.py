@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 import urllib.error
@@ -57,6 +58,29 @@ def mask_key(key: str) -> str:
 
 class McpError(Exception):
     pass
+
+
+class AppUnavailableError(McpError):
+    """400「当前用户不可使用所选应用」：当前账号无权访问该剧场广场，应跳过而非报错。"""
+
+
+def _error_obj(text: str):
+    """把网关业务错误文本解析成 {code,msg}，供瞬态/不可用判定。"""
+    s = (text or "").strip()
+    if not s:
+        return None
+    m = re.search(r"\{[^{}]*\"code\"\s*:\s*\d+[^{}]*\}", s)
+    if m:
+        try:
+            d = json.loads(m.group(0))
+            return {"code": d.get("code"),
+                    "msg": d.get("message") or d.get("msg") or s[:300]}
+        except Exception:
+            pass
+    m = re.search(r"status\s*[:=]\s*(\d{3})", s, re.I)
+    if m:
+        return {"code": int(m.group(1)), "msg": s[:300]}
+    return None
 
 
 def _unwrap(text: str):
@@ -141,17 +165,26 @@ class Mcp:
     # ---------- 业务调用 ----------
     @staticmethod
     def _transient(msg: str) -> bool:
-        """网关/CDN 瞬时故障：504/502/503/429/timeout，值得加长退避重试。"""
+        """网关/CDN 瞬时故障：504/502/503/429/timeout（volc-dcdn/tengine），值得加长退避重试。"""
         m = (msg or "").lower()
         return any(x in m for x in ("504", "502", "503", "gateway time-out",
                                     "timeout", "timed out", "429"))
 
-    def call(self, tool: str, args: dict | None = None, tries: int = 4,
+    @staticmethod
+    def _app_unavailable(code, msg: str, txt: str = "") -> bool:
+        """400「当前用户不可使用所选应用」：账号无该剧场权限，直接跳过不重试。"""
+        s = (msg or "") + " " + (txt or "")
+        return str(code) == "400" and ("当前用户不可使用所选应用" in s
+                                       or "not available for current user" in s.lower())
+
+    def call(self, tool: str, args: dict | None = None, tries: int = 5,
              timeout: int = 90) -> dict:
         """返回工具业务 body（一般含 data/total/code）。
 
-        网关偶发 504（volc-dcdn/tengine）会当作业务 error 返回，不是 HTTPError，
-        因此必须在这里识别并退避重试；orders() 另外再做小页降级。
+        - 网关偶发 504（volc-dcdn/tengine）会以 isError / 业务文本形式返回而非 HTTPError，
+          必须识别状态码并退避重试；orders() 另外再做小页降级、上层沿用缓存。
+        - 400「当前用户不可使用所选应用」抛 AppUnavailableError，上层跳过该剧场，
+          不写红色错误、不反复重试。
         """
         args = args or {}
         with self._lock:
@@ -175,18 +208,25 @@ class Mcp:
                 else:
                     content = res.get("content") or []
                     txt = content[0].get("text", "") if content else ""
-                    if res.get("isError"):
-                        raise McpError(txt[:300] or "工具调用失败")
                     out = _unwrap(txt)
+                    if out is None and (res.get("isError") or "call failed" in txt.lower()):
+                        out = _error_obj(txt)
                     if out is None:
                         last = "返回无法解析: " + txt[:160]
-                    elif out.get("code") == 429 or self._transient(str(out.get("msg") or "")):
-                        last = str(out.get("msg") or out.get("code"))
-                        transient = True
                     else:
-                        return out
+                        code = out.get("code")
+                        msg = str(out.get("msg") or out.get("message") or "")
+                        if self._app_unavailable(code, msg, txt):
+                            raise AppUnavailableError(msg or txt[:200])
+                        if code in (429, 500, 502, 503, 504) or self._transient(msg or txt):
+                            last = msg or ("status: %s" % code if code else "") or txt[:160]
+                            transient = True
+                        elif code not in (None, 0, 200):
+                            last = msg or str(code)
+                        else:
+                            return out
                 if i < tries - 1:
-                    time.sleep(min(2 + i * 3, 12) if transient else min(1 + i, 4))
+                    time.sleep(min(1.5 + i * 2, 8) if transient else min(1 + i, 3))
             raise McpError("调用 %s 失败：%s" % (tool, last))
 
     # ---------- 便捷封装 ----------
@@ -245,12 +285,19 @@ class Mcp:
                 page += 1
             return rows
 
-        try:
-            return _fetch(page_size, tries=6)
-        except McpError:
-            if page_size <= 50:
-                raise
-            return _fetch(50, tries=6)
+        # 504 持续时逐档降页，避免一次刷新卡在长时间退避上；仍失败由上层沿用缓存。
+        sizes = [(page_size, 3)]
+        if page_size > 50:
+            sizes += [(50, 3), (20, 2)]
+        elif page_size > 20:
+            sizes += [(20, 2)]
+        last = None
+        for size, tr in sizes:
+            try:
+                return _fetch(size, tries=tr)
+            except McpError as e:
+                last = e
+        raise last
 
     def report_groups(self, start: str, end: str) -> list:
         b = self.body("get_api_fb_report_group_list",
