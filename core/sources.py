@@ -18,7 +18,9 @@ import urllib.request
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0 Safari/537.36")
 
-DASHBOARD_URL = "https://drama-dashboard.app.workbuddy.host/?sharecode=Y3P4I557RB"
+# v2.2.2：自营二组短剧数据看板新地址（旧地址 drama-dashboard.app.workbuddy.host 已失效）
+# 新页面仍以 window.__DRAMA__ 暴露 {daily, drama_rank, generated_bj, today}，解析口径不变。
+DASHBOARD_URL = "https://drama-board-public-72340.app.workbuddy.host/?sharecode=5ZGYXHRYXK"
 TEAM_DASHBOARD_URL = "https://my-team-drama-dashboard.app.workbuddy.host/?sharecode=K3D3R6O4XP"
 MONITOR_URL = "https://e6efc0c913ac4c26b646abfbb6e6b0e6.app.codebuddy.work"
 
