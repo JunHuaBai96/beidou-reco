@@ -151,6 +151,8 @@ def recent3_orders(ctx, days: int = RECENT3_DAYS) -> dict:
         return o
 
     for src, key in (("dashboard", "dash2"), ("team_dashboard", "dash3")):
+        if (ctx.get(src) or {}).get("_stale"):
+            continue   # v2.2.3：过期快照/缓存不参与近3日加权，避免历史数据污染推荐
         ds = sorted((ctx.get(src) or {}).get("days") or [],
                     key=lambda x: x.get("date") or "")[-days:]
         for d in ds:
@@ -319,26 +321,60 @@ def build_context(mcp, feishu=None, log=print, prev_ctx: dict | None = None) -> 
     # 5) 看板 / 监控面板（二组 + 三组）
     from . import sources as S
     prev = prev_ctx or {}
+    today_iso = datetime.date.today().isoformat()
+    yest_iso = (datetime.date.today() - datetime.timedelta(days=1)).isoformat()
+
+    def _board_stale(data: dict) -> bool:
+        """过期判定：内嵌快照/旧缓存的日期不是今天或昨天，即不得标为昨日/今日。"""
+        if not data:
+            return True
+        if data.get("_stale"):
+            return True
+        d = str(data.get("today") or "")
+        if d in (today_iso, yest_iso):
+            return False
+        days = sorted(data.get("days") or [], key=lambda x: x.get("date") or "")
+        return not days or days[-1].get("date") not in (today_iso, yest_iso)
+
+    def _drop_stale_days(data: dict) -> dict:
+        """过期数据时清空 today_data/yesterday，防止旧日期冒充今日/昨日。"""
+        if not data:
+            return data
+        out = dict(data)
+        for k, target in (("today_data", today_iso), ("yesterday", yest_iso)):
+            d = out.get(k)
+            if isinstance(d, dict) and d.get("date") != target:
+                out[k] = None
+        return out
+
     for key, fetch, label in (
         ("dashboard", S.fetch_dashboard, "二组看板"),
         ("team_dashboard", S.fetch_team_dashboard, "三组看板"),
     ):
         try:
-            ctx[key] = fetch()
-            ctx["sources"][label] = "生成 %s" % (ctx[key].get("generated") or "")
-            ctx[key]["_degraded"] = False
+            data = _drop_stale_days(fetch())
+            stale = _board_stale(data)
+            data["_stale"] = stale
+            data["_degraded"] = bool(data.get("_degraded")) or stale
+            ctx[key] = data
+            ctx["sources"][label] = ("历史快照（截至 %s，已停更·未参与今日统计）"
+                                     % ((data.get("today") or "")) if stale
+                                     else "生成 %s" % (data.get("generated") or ""))
+            if stale:
+                log("%s 数据过期（%s），已标 stale 且不参与近3日出单统计"
+                    % (label, data.get("today") or "未知日期"))
         except Exception as e:
             # 网关 502/504 等瞬态错误：重试耗尽后沿用上次缓存；连缓存也没有时
             # 也只在 sources 里标注「暂不可用」并置 degraded，不写 errors——
             # 看板只影响加权软信号，不应让界面出现「HTTP Error 502」红色报错。
             old = prev.get(key) or {}
             if old:
-                ctx[key] = {**old, "_degraded": True,
-                            "_degraded_reason": "%s：%s" % (label, str(e)[:80])}
-                ctx["sources"][label] = "%s（网关异常，沿用上次缓存）" % (old.get("generated") or "缓存")
+                ctx[key] = _drop_stale_days({**old, "_degraded": True, "_stale": True,
+                                             "_degraded_reason": "%s：%s" % (label, str(e)[:80])})
+                ctx["sources"][label] = "%s（网关异常，沿用历史缓存·未参与今日统计）" % (old.get("generated") or "缓存")
                 log("%s 拉取失败，沿用上次缓存：%s" % (label, str(e)[:100]))
             else:
-                ctx[key] = {"_degraded": True, "days": [], "year_rank": [],
+                ctx[key] = {"_degraded": True, "_stale": True, "days": [], "year_rank": [],
                             "_degraded_reason": "%s：%s" % (label, str(e)[:80])}
                 ctx["sources"][label] = "暂不可用（网关异常，未参与加权）"
                 log("%s 拉取失败且无缓存，本次不参与加权：%s" % (label, str(e)[:100]))
@@ -937,10 +973,14 @@ def recommend(ctx, want_per_group: int = MAX_PER_GROUP) -> dict:
         "dash": {
             "generated": dash.get("generated"),
             "degraded": bool(dash.get("_degraded")),
+            "stale": bool(dash.get("_stale")),
             "yesterday": _totals(dash.get("yesterday")),
             "today": _totals(dash.get("today_data")),
             "team_generated": team.get("generated"),
             "team_degraded": bool(team.get("_degraded")),
+            "team_stale": bool(team.get("_stale")),
+            "team_live_api": bool(team.get("_live_api")),
+            "team_reason": team.get("_degraded_reason") or "",
             "team_yesterday": _totals(team.get("yesterday")),
             "team_today": _totals(team.get("today_data")),
         },
