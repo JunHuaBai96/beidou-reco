@@ -30,7 +30,7 @@ from core.mcp import DEFAULT_HEADERS, DEFAULT_URL, Mcp, McpError, is_placeholder
 from core.sources import Feishu
 
 APP_NAME = "北斗短剧素材推荐助手"
-VERSION = "2.2.2"
+VERSION = "2.2.3"
 DEFAULT_PORT = 18765
 
 APP_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "BeidouReco")
@@ -121,6 +121,18 @@ class State:
             d = json.load(open(CACHE_PATH, encoding="utf-8"))
             if not d.get("groups"):
                 return False
+            # v2.2.3：缓存里的过期看板不得在刷新前冒充「昨日/今日」
+            _today = datetime.date.today().isoformat()
+            _yest = (datetime.date.today() - datetime.timedelta(days=1)).isoformat()
+            for _k in ("dashboard", "team_dashboard"):
+                _b = d.get(_k) or {}
+                if _b and _b.get("today") not in (_today, _yest):
+                    _b["_stale"] = True
+                    _b["_degraded"] = True
+                    for _dk, _target in (("today_data", _today), ("yesterday", _yest)):
+                        if isinstance(_b.get(_dk), dict) and _b[_dk].get("date") != _target:
+                            _b[_dk] = None
+                    d[_k] = _b
             self.ctx = d
             self.ctx_at = st
             return True
@@ -233,6 +245,7 @@ class Handler(BaseHTTPRequestHandler):
                         "config_path": CONFIG_PATH,
                         "order_rank_url": __import__("core.orderrank", fromlist=["ORDER_RANK_URL"]).ORDER_RANK_URL,
                         "dashboard_url": __import__("core.sources", fromlist=["DASHBOARD_URL"]).DASHBOARD_URL,
+                        "team_dashboard_url": __import__("core.sources", fromlist=["TEAM_DASHBOARD_URL"]).TEAM_DASHBOARD_URL,
                         "vpn_proxy": __import__("core.orderrank", fromlist=["vpn_proxy"]).vpn_proxy(),
                         "network_split": {"order_rank": "vpn", "others": "direct"}})
         else:
@@ -832,9 +845,39 @@ def selftest() -> int:
                    and report["v222_check"]["no_legacy_url"]
                    and report["v222_check"]["dashboard_not_degraded"]
                    and report["v222_check"]["data_ok"])
+        # v2.2.3：三组看板实时接口取数 + 日期新鲜度 + 过期快照不冒充昨日/今日
+        tdb = S.ctx.get("team_dashboard") or {}
+        t_today = (tdb.get("today_data") or {}).get("totals") or {}
+        t_yest = (tdb.get("yesterday") or {}).get("totals") or {}
+        _today_iso = datetime.date.today().isoformat()
+        _yest_iso = (datetime.date.today() - datetime.timedelta(days=1)).isoformat()
+        report["v223_check"] = {
+            "team_live_api": bool(tdb.get("_live_api")),
+            "team_stale": bool(tdb.get("_stale")),
+            "team_not_degraded": not bool(tdb.get("_degraded")),
+            "team_generated": tdb.get("generated"),
+            "team_today_date": (tdb.get("today_data") or {}).get("date"),
+            "team_yesterday_date": (tdb.get("yesterday") or {}).get("date"),
+            "team_today_count": t_today.get("order_count"),
+            "team_today_amount": t_today.get("sum_order_amount"),
+            "team_yesterday_count": t_yest.get("order_count"),
+            "team_yesterday_amount": t_yest.get("sum_order_amount"),
+            "team_dates_fresh": ((tdb.get("today_data") or {}).get("date") == _today_iso
+                                 and (tdb.get("yesterday") or {}).get("date") == _yest_iso),
+            "team_amounts_ok": (isinstance(t_today.get("order_count"), int)
+                                and float(t_today.get("sum_order_amount") or 0) > 0
+                                and isinstance(t_yest.get("order_count"), int)
+                                and float(t_yest.get("sum_order_amount") or 0) > 0),
+            "source_label": (S.ctx.get("sources") or {}).get("三组看板", ""),
+        }
+        ok_v223 = (report["v223_check"]["team_live_api"]
+                   and not report["v223_check"]["team_stale"]
+                   and report["v223_check"]["team_not_degraded"]
+                   and report["v223_check"]["team_dates_fresh"]
+                   and report["v223_check"]["team_amounts_ok"])
         report["ok"] = (report["recommend_rows"] > 0 and report["assign_rows"] == 2
                         and ok_promo and ok_v2 and ok_mcp and ok_v21 and ok_v211
-                        and ok_v22 and ok_v221 and ok_v222)
+                        and ok_v22 and ok_v221 and ok_v222 and ok_v223)
     except Exception as e:
         report["error"] = "%s: %s" % (type(e).__name__, e)
         report["trace"] = traceback.format_exc()[-1500:]
