@@ -142,25 +142,26 @@ function renderReco(data) {
   rows.forEach(r => { cnt[r.group] = (cnt[r.group] || 0) + 1; });
   const cntText = Object.entries(cnt)
     .map(([g, n]) => `${g.split("|").pop()} ${n}`).join(" · ");
-  /* v2.1.0：看板单日展示统一格式化——缺日期显示「暂无数据」，订单数/金额绝不出现 null 或假 ¥0 */
-  const fmtDay = (x, label) => {
+  /* v2.2.3：看板单日展示——缺日期显示「暂无数据」；过期快照标明真实日期且绝不冒充昨日/今日 */
+  const fmtDay = (x, label, stale) => {
     if (!x || !x.date) return `${label}：暂无数据`;
     const n = Number(x.order_count ?? 0);
     const a = Number(x.amount ?? 0);
+    if (stale) return `${label.replace(/昨日|今日/, "历史快照")} ${esc(x.date)}：${n} 单 ¥${a.toFixed(2)}（已停更·非昨日/今日）`;
     return `${label} ${esc(x.date)}：${n} 单 ¥${a.toFixed(2)}`;
   };
   const dashLine = [
-    fmtDay(d.yesterday, "二组看板昨日" + (d.degraded ? "（缓存）" : "")),
-    fmtDay(d.today, "二组看板今日"),
-    fmtDay(d.team_yesterday, "三组看板昨日" + (d.team_degraded ? "（网关异常·缓存）" : "")),
-    fmtDay(d.team_today, "三组看板今日"),
+    fmtDay(d.yesterday, "二组看板昨日" + (d.degraded ? "（缓存）" : ""), d.stale),
+    fmtDay(d.today, "二组看板今日", d.stale),
+    fmtDay(d.team_yesterday, "三组看板昨日" + (d.team_degraded ? "（网关异常·缓存）" : ""), d.team_stale),
+    fmtDay(d.team_today, "三组看板今日", d.team_stale),
   ].join("；");
   const or = s.order_rank || {};
   const nf = (s.v2_rule && s.v2_rule.new_first) || {};
   const orLine = (or.rows
     ? `条均订单榜（VPN）：${esc(or.generated || "缓存")} · 榜上 ${or.rows} 部 · 本次推荐命中 ${or.in_reco || 0} 部${or.degraded ? "（沿用缓存）" : ""}`
     : "条均订单榜：暂不可用（VPN 抓取失败，未参与加权）") +
-    `<br/>v2.2.1 各组优先：热门=自己+二组+三组近3日出单（命中 ${nf.hot3_rows || 0} 部）；潜力=保留近3天订单榜优先；养号/弃用=近7日新剧为主，近3天订单榜/每日剧单排名高/飞书「上新剧集」高推广优先（养号命中 ${nf.nursery_focus_rows || 0} 部 · 弃用 ${nf.dep_focus_rows || 0} 部）；养号 DramaWave 近一周（≤7天）新剧提权（⭐）；弃用以近3日新剧为主（命中 ${nf.dep3_new_rows || 0} 部）` +
+    `<br/>v2.2.3 各组优先：热门=自己+二组+三组近3日出单（命中 ${nf.hot3_rows || 0} 部）；潜力=保留近3天订单榜优先；养号/弃用=近7日新剧为主，近3天订单榜/每日剧单排名高/飞书「上新剧集」高推广优先（养号命中 ${nf.nursery_focus_rows || 0} 部 · 弃用 ${nf.dep_focus_rows || 0} 部）；养号 DramaWave 近一周（≤7天）新剧提权（⭐）；弃用以近3日新剧为主（命中 ${nf.dep3_new_rows || 0} 部）` +
     (nf.feishu_new_pool ? ` · 飞书「上新剧集」表 ${nf.feishu_new_pool} 部` : "");
   $("#recoMeta").innerHTML =
     `数据时间 ${esc(s.generated || "")}；每组条数：目标 ${esc(s.per_group ?? "-")}（实际 ${esc(cntText || "-")}）` +
