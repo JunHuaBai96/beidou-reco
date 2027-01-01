@@ -84,7 +84,7 @@ Windows 桌面工具：填入你自己的**北斗矩阵发布 API Key**，一键
 |---|---|---|
 | 北斗 MCP（发布组 / 素材库 / 出单 / 剧目广场 / 主页数） | 你的 API Key | 核心数据 |
 | 二组短剧看板（drama-board-public-72340.app.workbuddy.host） | 公开 | 昨日/今日出单、90 天剧排名 |
-| 三组短剧看板（my-team-drama-dashboard.app.workbuddy.host） | 公开 | 昨日/今日出单、跨日剧排名（与二组合并口径） |
+| 三组短剧看板（my-team-drama-dashboard.app.workbuddy.host，实时接口） | 公开 | 昨日/今日出单、跨日剧排名（v2.2.3 起走页面内置实时接口，不用过期内嵌快照） |
 | 短剧上新监控面板 | 公开 | 11 平台近 7 天上新 |
 | 飞书四表（每日剧单 / YC 新剧 / 必做表 / 投放任务表） | 可选 | 在设置里填飞书自建应用 App ID / Secret（只读权限即可）；不填则推荐自动退回 MCP+看板+监控三源 |
 
@@ -124,6 +124,22 @@ core/hotlist.py    官方热榜抓取（FlickReels 等剧场官网推荐位，�
 web/               前端（原生 HTML/JS/CSS，暗色主题）
 assets/            剧目题材库（genre_map / worldview_map）+ 题材×剧场矩阵 matrix_v2.json
 ```
+
+## v2.2.3 更新（修复三组看板显示历史日期/统计）
+
+- **根因**：`core/sources.py:fetch_team_dashboard()` 此前只解析页面初始 HTML 里
+  `generated_at=2026-12-14` 的内嵌 `__TEAM_DATA__` 快照；浏览器打开页面时会执行
+  `loadLive()` 经 `/report/daily/list` + `/order/sett/list` 拉实时数据，桌面工具没有复刻该链路，
+  于是把快照里 2026-12-26 / 12-27 的历史明细当成「昨日/今日」显示（51 单 ¥2242.10 / 66 单 ¥3628.83），
+  并写入 `cache.json` 持久化。
+- **修复**：Python 侧复刻浏览器实时链路——从页面 `__LIVE_CFG__` 读取 `api`/`key`，按月分窗拉
+  `/report/daily/list` 汇总，近 7 天逐日拉 `/order/sett/list` 归一剧目明细；`today`/`yesterday`
+  严格按真实自然日匹配，不再取 `days[-1]`/`days[-2]`。
+- **过期防护**：实时拉取失败时回退内嵌快照，但标 `_stale=True`，清空不匹配的 `today_data`/`yesterday`，
+  前端标「历史快照（已停更·非昨日/今日）」；`reco.recent3_orders()` 跳过过期源，不污染推荐；
+  `State.load_cache()` 对旧缓存同样标 stale，杜绝启动瞬间闪出历史日期。
+- `app.py` 版本 2.2.3，`/api/health` 增 `team_dashboard_url`，`--selftest` 增 `v223_check`
+  （三组看板实时接口、日期新鲜度、订单金额、未标 stale）。
 
 ## v2.2.2 更新（修复已失效的自营二组短剧数据看板地址）
 
