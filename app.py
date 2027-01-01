@@ -30,7 +30,7 @@ from core.mcp import DEFAULT_HEADERS, DEFAULT_URL, Mcp, McpError, is_placeholder
 from core.sources import Feishu
 
 APP_NAME = "北斗短剧素材推荐助手"
-VERSION = "2.2.1"
+VERSION = "2.2.2"
 DEFAULT_PORT = 18765
 
 APP_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "BeidouReco")
@@ -232,6 +232,7 @@ class Handler(BaseHTTPRequestHandler):
                         "config_legacy": bool(S.cfg.get("api_key") and not S.cfg.get("saved_by_version")),
                         "config_path": CONFIG_PATH,
                         "order_rank_url": __import__("core.orderrank", fromlist=["ORDER_RANK_URL"]).ORDER_RANK_URL,
+                        "dashboard_url": __import__("core.sources", fromlist=["DASHBOARD_URL"]).DASHBOARD_URL,
                         "vpn_proxy": __import__("core.orderrank", fromlist=["vpn_proxy"]).vpn_proxy(),
                         "network_split": {"order_rank": "vpn", "others": "direct"}})
         else:
@@ -805,9 +806,35 @@ def selftest() -> int:
                   and report["v22_check"]["dep3_prefix_ok"])
         ok_v221 = (nur_tier_ok and dep_tier_ok and dw_reason_ok and focus_fn_ok
                    and report["v221_check"]["focus_fields_ok"])
+        # v2.2.2：自营二组短剧数据看板新地址修复自检（旧地址失效 -> 新地址 __DRAMA__ 实时数据）
+        db = S.ctx.get("dashboard") or {}
+        db_today = db.get("today_data") or {}
+        db_yest = db.get("yesterday") or {}
+        db_tt = db_today.get("totals") or {}
+        db_yt = db_yest.get("totals") or {}
+        NEW_DASHBOARD = "https://drama-board-public-72340.app.workbuddy.host/?sharecode=5ZGYXHRYXK"
+        report["v222_check"] = {
+            "dashboard_url": _S.DASHBOARD_URL,
+            "url_is_new": _S.DASHBOARD_URL == NEW_DASHBOARD,
+            "no_legacy_url": "drama-dashboard.app.workbuddy.host" not in _S.DASHBOARD_URL,
+            "generated": db.get("generated"),
+            "dashboard_date": db.get("today"),
+            "dashboard_not_degraded": not bool(db.get("_degraded")),
+            "today_order_count": db_tt.get("order_count"),
+            "today_order_amount": db_tt.get("sum_order_amount"),
+            "yesterday_order_count": db_yt.get("order_count"),
+            "data_ok": (bool(db.get("generated"))
+                        and isinstance(db_tt.get("order_count"), int)
+                        and float(db_tt.get("sum_order_amount") or 0) > 0),
+            "source_label": (S.ctx.get("sources") or {}).get("二组看板", ""),
+        }
+        ok_v222 = (report["v222_check"]["url_is_new"]
+                   and report["v222_check"]["no_legacy_url"]
+                   and report["v222_check"]["dashboard_not_degraded"]
+                   and report["v222_check"]["data_ok"])
         report["ok"] = (report["recommend_rows"] > 0 and report["assign_rows"] == 2
                         and ok_promo and ok_v2 and ok_mcp and ok_v21 and ok_v211
-                        and ok_v22 and ok_v221)
+                        and ok_v22 and ok_v221 and ok_v222)
     except Exception as e:
         report["error"] = "%s: %s" % (type(e).__name__, e)
         report["trace"] = traceback.format_exc()[-1500:]
