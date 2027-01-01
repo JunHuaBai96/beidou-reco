@@ -83,7 +83,7 @@ Windows 桌面工具：填入你自己的**北斗矩阵发布 API Key**，一键
 | 数据源 | 鉴权 | 说明 |
 |---|---|---|
 | 北斗 MCP（发布组 / 素材库 / 出单 / 剧目广场 / 主页数） | 你的 API Key | 核心数据 |
-| 二组短剧看板（drama-dashboard.app.workbuddy.host） | 公开 | 昨日/今日出单、90 天剧排名 |
+| 二组短剧看板（drama-board-public-72340.app.workbuddy.host） | 公开 | 昨日/今日出单、90 天剧排名 |
 | 三组短剧看板（my-team-drama-dashboard.app.workbuddy.host） | 公开 | 昨日/今日出单、跨日剧排名（与二组合并口径） |
 | 短剧上新监控面板 | 公开 | 11 平台近 7 天上新 |
 | 飞书四表（每日剧单 / YC 新剧 / 必做表 / 投放任务表） | 可选 | 在设置里填飞书自建应用 App ID / Secret（只读权限即可）；不填则推荐自动退回 MCP+看板+监控三源 |
@@ -124,6 +124,13 @@ core/hotlist.py    官方热榜抓取（FlickReels 等剧场官网推荐位，�
 web/               前端（原生 HTML/JS/CSS，暗色主题）
 assets/            剧目题材库（genre_map / worldview_map）+ 题材×剧场矩阵 matrix_v2.json
 ```
+
+## v2.2.2 更新（修复已失效的自营二组短剧数据看板地址）
+
+- `core/sources.py` 的 `DASHBOARD_URL` 由已失效的 `https://drama-dashboard.app.workbuddy.host/?sharecode=Y3P4I557RB`
+  更新为 `https://drama-board-public-72340.app.workbuddy.host/?sharecode=5ZGYXHRYXK`。
+- 新看板页面仍以 `window.__DRAMA__` 暴露 `{daily, drama_rank, generated_bj, today}`，`fetch_dashboard()`
+  解析口径与下游推荐/统计逻辑完全兼容；`--selftest` 新增 `v222_check` 校验新地址与实时数据生效。
 
 ## v2.2.1 更新（养号/弃用组新剧口径修正）
 
